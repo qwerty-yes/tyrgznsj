@@ -1,0 +1,7 @@
+node_modules/
+.opencode-jev/
+dist/
+*.tsbuildinfo
+.DS_Store
+.env.local
+docs/demo/
