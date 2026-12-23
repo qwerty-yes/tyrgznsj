@@ -1,12 +1,12 @@
 <div align="center">
 
-# OpenCode JEV Governor
+# OpenCode Sentinel
 
 A decision governance layer for [OpenCode](https://opencode.ai), powered by JEV.
 
 **Planning · Model Routing · Permission Control · Outcome Validation**
 
-JEV Governor places confidence-aware decisions at four points in the OpenCode agent loop: how a task should start, which model should handle it, whether a tool may proceed, and whether the task is actually ready to finish.
+OpenCode Sentinel places confidence-aware decisions at four points in the OpenCode agent loop: how a task should start, which model should handle it, whether a tool may proceed, and whether the task is actually ready to finish.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![OpenCode 1.19.x](https://img.shields.io/badge/OpenCode-1.19.x-6f42c1)
@@ -67,13 +67,13 @@ npm install
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["/absolute/path/to/opencode-jev-governor"]
+  "plugin": ["/absolute/path/to/opencode-sentinel"]
 }
 ```
 
 `plugins` (plural) is the V2 key and is ignored by OpenCode 1.19.x — use `plugin` (singular). A local directory path, a `file://` URL, or an npm package name are all accepted.
 
-Alternatively, copy this directory into `.opencode/plugin/jev-governor/` and reference it there.
+Alternatively, copy this directory into `.opencode/plugin/sentinel/` and reference it there.
 
 **3. Configure the JEV endpoint, credential, and one model per tier** (example below uses an Aliyun Bailian System One endpoint):
 
@@ -88,12 +88,12 @@ export OPENCODE_JEV_MODEL_STRONG="deepseek:deepseek-flash"
 
 Model refs use `provider:modelId` (a colon; the model ID may itself contain `/`). The model must exist in OpenCode's catalogue and its provider must be authenticated. Environment variables are read when the plugin loads — restart OpenCode after changing them.
 
-**4. Run OpenCode** and submit a task. Use `/jev` to inspect the current task, `/jev stats` to summarize this session's decisions (routes, permissions, outcomes, JEV calls/latency/tokens), and `/jev off` / `/jev on` to toggle the governor for the session. The command is registered through the plugin's `config` hook; if your build does not list it, add it manually:
+**4. Run OpenCode** and submit a task. Use `/jev` to inspect the current task, `/jev stats` to summarize this session's decisions (routes, permissions, outcomes, JEV calls/latency/tokens), and `/jev off` / `/jev on` to toggle OpenCode Sentinel for the session. The command is registered through the plugin's `config` hook; if your build does not list it, add it manually:
 
 ```jsonc
 {
   "command": {
-    "jev": { "template": "JEV governor status.", "description": "Show or toggle the JEV governor" }
+    "jev": { "template": "OpenCode Sentinel status.", "description": "Show or toggle OpenCode Sentinel" }
   }
 }
 ```

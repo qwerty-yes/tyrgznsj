@@ -1,15 +1,15 @@
-# OpenCode JEV Governor 设计方案 v4
+# OpenCode Sentinel 设计方案 v4
 
 状态：已迁移到 OpenCode 并实现  
 基准：OpenCode 1.19.x（V1 插件 API）  
 日期：2026-12-10
 
-> 本文档描述 `opencode-jev-governor` 在 OpenCode 1.19.x V1 插件 API 上的设计与实现。
+> 本文档描述 `opencode-sentinel` 在 OpenCode 1.19.x V1 插件 API 上的设计与实现。
 > §2 给出决策点与 OpenCode 生命周期的映射；其后章节覆盖决策语义、证据脱敏、失败矩阵与测试策略。
 
 ## 1. 目标与边界
 
-`opencode-jev-governor` 是一个 OpenCode 插件，在 V1 插件钩子上实现四个决策点：
+`opencode-sentinel` 是一个 OpenCode 插件，在 V1 插件钩子上实现四个决策点：
 
 1. `plan_strategy`：当前任务是否需要只读规划阶段；
 2. `tier`：当前任务应使用哪个模型档位；
@@ -23,7 +23,7 @@ session 保存在内存，V1 API 没有存储钩子，server 重启后状态丢�
 项目结构：
 
 ```text
-opencode-jev-governor/
+opencode-sentinel/
 ├── index.ts                # OpenCode 插件入口与钩子编排
 ├── src/
 │   ├── client.ts           # JEV HTTP 客户端与响应校验

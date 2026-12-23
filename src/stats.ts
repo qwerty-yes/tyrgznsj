@@ -1,6 +1,6 @@
 /**
  * `/jev stats` — aggregate a session's JSONL decision log into a compact,
- * human-readable governance summary (counts, JEV calls, latency, tokens).
+ * human-readable summary (counts, JEV calls, latency, tokens).
  *
  * Pure functions over DecisionLogEntry[]: no I/O here, easy to test.
  */

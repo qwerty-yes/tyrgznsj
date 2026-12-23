@@ -1,12 +1,12 @@
 <div align="center">
 
-# OpenCode JEV Governor
+# OpenCode Sentinel
 
 基于 JEV 的 [OpenCode](https://opencode.ai) 决策治理层。
 
 **规划策略 · 模型路由 · 权限控制 · 结果校验**
 
-JEV Governor 在 OpenCode agent 循环的四个位置放入带置信度的决策：任务该怎么开始、由哪个模型处理、工具调用是否放行、任务是否真的可以结束。
+OpenCode Sentinel 在 OpenCode agent 循环的四个位置放入带置信度的决策：任务该怎么开始、由哪个模型处理、工具调用是否放行、任务是否真的可以结束。
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![OpenCode 1.19.x](https://img.shields.io/badge/OpenCode-1.19.x-6f42c1)
@@ -67,7 +67,7 @@ npm install
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["/absolute/path/to/opencode-jev-governor"]
+  "plugin": ["/absolute/path/to/opencode-sentinel"]
 }
 ```
 
@@ -91,7 +91,7 @@ export OPENCODE_JEV_MODEL_STRONG="deepseek:deepseek-flash"
 ```jsonc
 {
   "command": {
-    "jev": { "template": "JEV governor status.", "description": "Show or toggle the JEV governor" }
+    "jev": { "template": "OpenCode Sentinel status.", "description": "Show or toggle OpenCode Sentinel" }
   }
 }
 ```

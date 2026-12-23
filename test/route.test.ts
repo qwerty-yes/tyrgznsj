@@ -237,7 +237,7 @@ describe("planning self-healing helpers", () => {
 	})
 
 	it("treats refusals and plain prose as missing a plan", () => {
-		expect(hasPlanEvidence("无法完成：当前会话被 JEV governor 判定为只读计划阶段。")).toBe(false)
+		expect(hasPlanEvidence("无法完成：当前会话被 OpenCode Sentinel 判定为只读计划阶段。")).toBe(false)
 		expect(hasPlanEvidence("I cannot write files in this phase.")).toBe(false)
 		expect(hasPlanEvidence("")).toBe(false)
 	})

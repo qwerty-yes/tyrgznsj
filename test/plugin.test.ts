@@ -531,7 +531,7 @@ describe("OpenCode V1 plugin wiring", () => {
 		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "off" }, { parts: [] })
 		const off = { parts: [] as any[] }
 		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "stats" }, off)
-		expect(off.parts[0].text).toContain("governor off")
+		expect(off.parts[0].text).toContain("sentinel off")
 	})
 
 	it("reports unavailable status for /jev stats without remote configuration", async () => {

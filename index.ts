@@ -1,5 +1,5 @@
 /**
- * JEV Governor for OpenCode (V1 plugin API, OpenCode 1.19.x).
+ * OpenCode Sentinel: JEV decision points for OpenCode (V1 plugin API, OpenCode 1.19.x).
  *
  * Four decision points, mapped onto OpenCode's V1 plugin hooks:
  *   1. route      — chat.message: plan_strategy + model tier, by rewriting
@@ -48,8 +48,8 @@ import {
 
 const execFileAsync = promisify(execFile)
 const LOG_PREFIX = "[jev]"
-/** Prompts the governor injects itself; they must never be routed as new tasks. */
-const GOVERNOR_TEXT = /^\[jev\b/i
+/** Prompts the plugin injects itself; they must never be routed as new tasks. */
+const PLUGIN_TEXT = /^\[jev\b/i
 /** Host commands, not user tasks. */
 const HOST_COMMAND = /^\/(?:jev|undo|redo)\b/i
 
@@ -145,7 +145,7 @@ function permissionCommand(permission: OpenCodePermission): string | undefined {
 	return typeof permission.pattern === "string" ? permission.pattern : undefined
 }
 
-const JevGovernor: Plugin = async ({ client, directory }: PluginInput) => {
+const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 	const configResult = loadConfig({ env: process.env })
 	const config: JevConfig | undefined = configResult.config
 	if (config === undefined) {
@@ -273,7 +273,7 @@ const JevGovernor: Plugin = async ({ client, directory }: PluginInput) => {
 		return map
 	}
 
-	/** Continue the session with a governor prompt, on the task's routed model. */
+	/** Continue the session with a plugin prompt, on the task's routed model. */
 	async function injectPrompt(sessionID: string, text: string, state: JevState): Promise<boolean> {
 		const model = modelRefOf(state)
 		try {
@@ -295,9 +295,9 @@ const JevGovernor: Plugin = async ({ client, directory }: PluginInput) => {
 		}
 	}
 
-	/** Surface a governor notice without asking the model to reply. */
+	/** Surface a plugin notice without asking the model to reply. */
 	async function notify(sessionID: string, text: string): Promise<void> {
-		const message = GOVERNOR_TEXT.test(text) ? text : `[jev] ${text}`
+		const message = PLUGIN_TEXT.test(text) ? text : `[jev] ${text}`
 		try {
 			await client.session.prompt({
 				path: { id: sessionID },
@@ -323,7 +323,7 @@ const JevGovernor: Plugin = async ({ client, directory }: PluginInput) => {
 		} else {
 			footer.push("no active task")
 		}
-		if (entry.off) footer.push("governor off")
+		if (entry.off) footer.push("sentinel off")
 		return formatDecisionStats(stats, footer.join(" | "))
 	}
 
@@ -475,8 +475,8 @@ const JevGovernor: Plugin = async ({ client, directory }: PluginInput) => {
 				const commands = (cfg.command ??= {})
 				if (commands["jev"] === undefined) {
 					commands["jev"] = {
-						description: "Show or toggle the JEV governor for this session",
-						template: "JEV governor status.",
+						description: "Show or toggle OpenCode Sentinel for this session",
+						template: "OpenCode Sentinel status.",
 					}
 				}
 			} catch {
@@ -491,7 +491,7 @@ const JevGovernor: Plugin = async ({ client, directory }: PluginInput) => {
 			if (entry.off) return
 
 			const text = textOfParts(output.parts)
-			if (text === "" || HOST_COMMAND.test(text) || GOVERNOR_TEXT.test(text)) return
+			if (text === "" || HOST_COMMAND.test(text) || PLUGIN_TEXT.test(text)) return
 			if (await isChildSession(sessionID)) return
 
 			const previous = entry.task
@@ -697,11 +697,11 @@ const JevGovernor: Plugin = async ({ client, directory }: PluginInput) => {
 				status = await sessionStats(input.sessionID, entry)
 			} else if (entry.task !== undefined) {
 				const maxCorrections = config?.maxCorrections ?? MAX_CORRECTIONS_HARD_CAP
-				status = `[jev] JEV: task ${entry.task.taskId} | phase ${entry.task.phase} | tier ${entry.task.tier} | corrections ${entry.task.correctionsUsed}/${maxCorrections}${entry.off ? " | governor off" : ""}${config === undefined ? " | remote decisions unavailable" : ""}`
+				status = `[jev] JEV: task ${entry.task.taskId} | phase ${entry.task.phase} | tier ${entry.task.tier} | corrections ${entry.task.correctionsUsed}/${maxCorrections}${entry.off ? " | sentinel off" : ""}${config === undefined ? " | remote decisions unavailable" : ""}`
 			} else if (config === undefined) {
 				status = `[jev] JEV: remote decisions unavailable (${configResult.unavailableReason}).`
 			} else {
-				status = `[jev] JEV: idle; no task state for this session.${entry.off ? " Governor is off." : ""}`
+				status = `[jev] JEV: idle; no task state for this session.${entry.off ? " OpenCode Sentinel is off." : ""}`
 			}
 
 			// OpenCode 1.19.x passes `{ parts: nt }` as output, then sends the original
@@ -718,4 +718,4 @@ const JevGovernor: Plugin = async ({ client, directory }: PluginInput) => {
 	return hooks
 }
 
-export default JevGovernor
+export default OpenCodeSentinel
