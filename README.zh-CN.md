@@ -1,0 +1,149 @@
+<div align="center">
+
+# OpenCode JEV Governor
+
+基于 JEV 的 [OpenCode](https://opencode.ai) 决策治理层。
+
+**规划策略 · 模型路由 · 权限控制 · 结果校验**
+
+JEV Governor 在 OpenCode agent 循环的四个位置放入带置信度的决策：任务该怎么开始、由哪个模型处理、工具调用是否放行、任务是否真的可以结束。
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![OpenCode 1.19.x](https://img.shields.io/badge/OpenCode-1.19.x-6f42c1)
+![TypeScript 5.x](https://img.shields.io/badge/TypeScript-5.x-3178c6)
+![powered by JEV](https://img.shields.io/badge/powered_by-JEV_Decisions_API-7c3aed)
+
+*确定性规则守住硬边界，JEV 处理有界决策，人处理低置信度与高风险情况。*
+
+**[English](README.md)** | **简体中文**
+
+</div>
+
+## 四个决策点
+
+| 决策 | OpenCode V1 钩子 | 输出 |
+|---|---|---|
+| 规划策略 | `chat.message` | `direct` / `plan_only` / `plan_then_execute` |
+| 模型档位 | `chat.message` → `message.model` | `small` / `normal` / `strong` |
+| 工具权限 | `tool.execute.before`（宿主触发时还有 `permission.ask`） | 放行 / 询问 / 拒绝 |
+| 结果校验 | `event: session.idle` | `finish` / `retry` / `replan` |
+
+`plan_strategy` 与 `tier` 共用一个 JEV 请求。`plan_then_execute` 任务会多花一次结果请求来校验计划，再进入执行。规划修订与执行纠正共享硬上限 **2 次**。
+
+```text
+用户 prompt
+   │
+   ▼
+路由：plan_strategy + tier
+   ├─ direct ────────────────────────────────┐
+   ├─ plan_only（只读）──────────────────────┤
+   └─ planning（只读）                        │
+        │ idle → JEV 校验计划                 │
+        ├─ retry/replan → 修订计划            │
+        ├─ finish → 恢复工具，进入执行        │
+        └─ 低置信度 / 失败 → 结束             │
+                                              ▼
+                                  idle → 校验交付结果
+                                     ├─ finish → 结束
+                                     └─ retry/replan → 纠正并续跑
+```
+
+- 只读规划阶段有两处保障：只读指令追加到 `message.system`，`tool.execute.before` 再按完整参数拦下写类工具与非只读 shell 命令。
+- 权限链路：阶段门 → 确定性规则 → JEV 裁决 → `ask` 交给 OpenCode 自己的权限提示。
+- 任务状态按 session 存在内存中。V1 插件 API 没有存储钩子，server 重启后状态会丢失。
+
+## 安装
+
+需要 OpenCode **1.19.x**（V1 插件 API，使用 `plugin` 配置键）和 Node.js 22+。
+
+**1. 在本目录安装依赖：**
+
+```bash
+npm install
+```
+
+**2. 在 `opencode.json(c)` 中注册插件**（全局或项目配置均可）：
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugin": ["/absolute/path/to/opencode-jev-governor"]
+}
+```
+
+`plugins`（复数）是 V2 配置键，OpenCode 1.19.x 会忽略它，请使用 `plugin`（单数）。本地目录、`file://` URL 或 npm 包名都可以。
+
+**3. 配置 JEV 接口、凭据和三个档位的模型**（下面以阿里百炼 System One 接口为例）：
+
+```bash
+export OPENCODE_JEV_API_KEY="your-api-key"
+export OPENCODE_JEV_URL="https://<workspace-id>.<region>.maas.aliyuncs.com/compatible-mode/v1/systemone"
+export OPENCODE_JEV_MODEL="decision-model"
+export OPENCODE_JEV_MODEL_SMALL="deepseek:deepseek-flash"
+export OPENCODE_JEV_MODEL_NORMAL="deepseek:deepseek-flash"
+export OPENCODE_JEV_MODEL_STRONG="deepseek:deepseek-flash"
+```
+
+模型引用格式是 `provider:modelId`（用冒号；modelId 本身可以包含 `/`）；模型必须在 OpenCode 的模型目录里存在，且对应 provider 已鉴权。环境变量在插件加载时读取，改完需要重启 OpenCode。
+
+**4. 启动 OpenCode** 并提交任务。`/jev` 查看当前任务，`/jev stats` 汇总本会话的决策统计（路由分布、权限放行/拦截、结果判定、JEV 调用次数/延迟/token），`/jev off` / `/jev on` 开关本会话的治理。命令通过插件的 `config` 钩子注册；如果你的版本没有列出它，可以手动添加：
+
+```jsonc
+{
+  "command": {
+    "jev": { "template": "JEV governor status.", "description": "Show or toggle the JEV governor" }
+  }
+}
+```
+
+## 配置项
+
+| 环境变量 | 默认值 | 作用 |
+|---|---|---|
+| `OPENCODE_JEV_API_KEY` | — | JEV 接口凭据（必填） |
+| `OPENCODE_JEV_URL` | `https://openrouter.ai/api/alpha/decisions` | Decisions 接口地址 |
+| `OPENCODE_JEV_MODEL` | `typesafe/jev-1.13` | JEV 模型 |
+| `OPENCODE_JEV_MODEL_SMALL` / `_NORMAL` / `_STRONG` | — | 档位模型，`provider:modelId` |
+| `OPENCODE_JEV_TIMEOUT_MS` | `3000` | 单次请求超时（`1`–`60000`） |
+| `OPENCODE_JEV_ROUTE_CONFIDENCE` | `0.8` | 路由答案的最低置信度 |
+| `OPENCODE_JEV_PERMISSION_CONFIDENCE` | `0.9` | 权限答案的最低置信度 |
+| `OPENCODE_JEV_OUTCOME_CONFIDENCE` | `0.8` | 结果答案的最低置信度 |
+| `OPENCODE_JEV_MAX_CORRECTIONS` | `2` | 自动纠正预算（硬上限 2） |
+| `OPENCODE_JEV_OUTCOME_GIT_DIFF` | `false` | 结果证据附带 `git diff --stat` |
+| `OPENCODE_JEV_PLAN_AUTO_EXECUTE` | `true` | 计划通过后自动继续执行 |
+| `OPENCODE_JEV_LOG_DIR` | 平台状态目录 | 每会话 JSONL 决策日志 |
+| `OPENCODE_JEV_ENABLED` | `true` | 设为 `false` 关闭远程决策 |
+
+配置不合法时会降级而不是崩溃：路由退回 `direct` 并保留当前模型；权限仍走确定性分层；结果校验跳过。
+
+## 与 OpenCode V1 的对应关系
+
+- **路由** — `chat.message` 在用户消息落库前调用 JEV，并改写 `output.message.model`，档位只作用于这一轮，不做会话级切换。遇到手动换模型、模型不在目录中、上下文超出窗口、模型不支持图片、provider 未鉴权等情况会保留当前模型并只警告一次。
+- **规划阶段** — 只读指令追加到 `output.message.system`（OpenCode 会把 `message.system` 拼进请求的 system prompt），同时把非只读工具写进 `output.message.tools` 标记为禁用。`tool.execute.before` 用完整参数执行同一道门；shell 命令必须命中只读白名单。被拦下的调用会带上指引（让模型先以 `Plan:` 标题输出文字计划）；若规划阶段的一轮结束时没有任何计划证据，插件会按纠正预算把模型拉回只读计划指令，而不是直接判失败；预算耗尽则停下并留下 `[jev]` 说明。
+- **统计** — `/jev stats` 聚合本会话的 JSONL 决策日志：路由分布与档位跳过次数、权限 allow/ask/block 次数、结果判定的 finish/纠正/预算耗尽（按阶段拆分），以及 JEV 调用次数、平均/最大延迟和 token 用量。它直接读取日志文件，因此重启前的决策也计入。
+- **权限** — `tool.execute.before` 在工具自己的权限请求之前运行：阶段门、确定性硬拒绝、JEV 裁决都在这里完成。JEV `allow` 放行（若用户配置了原生提示，仍会提示）；`deny` 直接抛错阻断；`ask` 交给 OpenCode 原生权限提示。`permission.ask` 钩子也实现了，用于会触发它的其他 V1 版本，但 OpenCode 1.19.x 不会触发。
+- **结果校验** — `event: session.idle` 标记一轮结束。判定器读取 `client.session.messages()`，把最近一轮的工具 part 转成工具证据；`retry`/`replan` 时通过 `client.session.prompt()` 注入有界纠正。计划通过后会以执行指令在路由档位上继续。
+- **子代理** — 带 `parentID` 的子会话不治理，继承父会话的路由。
+
+## 已知边界
+
+- 这是工作流控制，不是操作系统级沙箱：插件与 OpenCode 同进程同权限。
+- OpenCode 1.19.x 不触发插件 `permission.ask` 钩子；JEV `ask` 依赖宿主原生提示，而用户显式配置为自动放行时会直接通过。
+- `message.tools` 在 OpenCode 1.19.x 中只存储、不执行；规划阶段的实际约束靠 `tool.execute.before`。
+- 任务状态只在内存中，server 重启后不会恢复。
+- `/jev` 需要一次模型回合来展示状态行；OpenCode 没有 server 侧状态栏 API。
+- 结果校验依赖 `session.idle` 事件与会话消息格式，宿主 API 变化时可能需要适配。
+
+## 开发
+
+```bash
+npm install
+npm run typecheck
+npm test
+```
+
+测试覆盖纯决策模块，以及用模拟 OpenCode client 验证 V1 插件接线。`scripts/mock-jev.mjs` 提供确定性的本地 Decisions API，方便手工验证。
+
+## License
+
+MIT，见 [LICENSE](LICENSE)。

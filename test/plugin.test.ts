@@ -1,0 +1,559 @@
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import plugin from "../index.ts"
+
+type AnyFn = (...args: any[]) => any
+
+interface FakeClient {
+	session: { get: AnyFn; messages: AnyFn; prompt: AnyFn }
+	provider: { list: AnyFn }
+	tool: { ids: AnyFn }
+	promptCalls: Array<{ path: { id: string }; body: any }>
+}
+
+interface SetupOptions {
+	jev?: boolean
+	providerList?: unknown
+	toolIds?: string[]
+	messages?: Array<{ info: any; parts: any[] }>
+}
+
+function ok<T>(data: T): { data: T; error: undefined } {
+	return { data, error: undefined }
+}
+
+function fakeClient(options: SetupOptions): FakeClient {
+	const promptCalls: FakeClient["promptCalls"] = []
+	return {
+		session: {
+			get: vi.fn(async () => ok({ id: "s1" })),
+			messages: vi.fn(async () => ok(options.messages ?? [])),
+			prompt: vi.fn(async (call: { path: { id: string }; body: any }) => {
+				promptCalls.push(call)
+				return ok({})
+			}),
+		},
+		provider: { list: vi.fn(async () => ok(options.providerList ?? { all: [], connected: [] })) },
+		tool: { ids: vi.fn(async () => ok(options.toolIds ?? ["read"])) },
+		promptCalls,
+	}
+}
+
+async function setup(options: SetupOptions = {}): Promise<{ hooks: any; client: FakeClient }> {
+	const client = fakeClient(options)
+	const hooks = await plugin({ client, directory: process.cwd() } as any)
+	return { hooks, client }
+}
+
+function userMessage(prompt: string, sessionID = "s1"): { message: any; parts: any[] } {
+	const message = {
+		id: "u1",
+		sessionID,
+		role: "user",
+		time: { created: 1 },
+		agent: "build",
+		model: { providerID: "mock", modelID: "normal" },
+	}
+	const part = { id: "p1", sessionID, messageID: "u1", type: "text", text: prompt }
+	return { message, parts: [part] }
+}
+
+function routeAnswers(plan: string, tier: string, confidence = 0.95): unknown {
+	return {
+		answers: {
+			plan_strategy: {
+				type: "choice",
+				choice: plan,
+				confidence,
+				probabilities: { direct: 0, plan_only: 0, plan_then_execute: 0, [plan]: 1 },
+			},
+			tier: {
+				type: "choice",
+				choice: tier,
+				confidence,
+				probabilities: { small: 0, normal: 0, strong: 0, [tier]: 1 },
+			},
+		},
+	}
+}
+
+function outcomeAnswers(action: string, issue: string, quality: number, confidence = 0.95): unknown {
+	return {
+		answers: {
+			action: {
+				type: "choice",
+				choice: action,
+				confidence,
+				probabilities: { finish: 0, retry: 0, replan: 0, [action]: 1 },
+			},
+			issue: {
+				type: "choice",
+				choice: issue,
+				confidence: 0.95,
+				probabilities: {
+					none: 0,
+					incomplete: 0,
+					test_failure: 0,
+					missing_verification: 0,
+					wrong_approach: 0,
+					insufficient_context: 0,
+					[issue]: 1,
+				},
+			},
+			quality: {
+				type: "score",
+				score: quality,
+				confidence: 0.95,
+				probabilities: { "0": 0, "1": 0, "2": 0, "3": 0, "4": 0, [String(quality)]: 1 },
+			},
+		},
+	}
+}
+
+function stubFetch(responses: unknown[]): void {
+	let index = 0
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async () => {
+			const payload = responses[Math.min(index, responses.length - 1)]
+			index += 1
+			return new Response(JSON.stringify(payload), {
+				status: 200,
+				headers: { "content-type": "application/json" },
+			})
+		}),
+	)
+}
+
+function enableJev(): void {
+	process.env["OPENCODE_JEV_API_KEY"] = "test-key"
+	process.env["OPENCODE_JEV_MODEL_SMALL"] = "mock:small"
+	process.env["OPENCODE_JEV_MODEL_NORMAL"] = "mock:normal"
+	process.env["OPENCODE_JEV_MODEL_STRONG"] = "mock:strong"
+}
+
+let logDir: string
+
+beforeEach(() => {
+	logDir = mkdtempSync(join(tmpdir(), "opencode-jev-test-"))
+	process.env["OPENCODE_JEV_LOG_DIR"] = logDir
+})
+
+afterEach(() => {
+	vi.unstubAllGlobals()
+	for (const key of Object.keys(process.env)) {
+		if (key.startsWith("OPENCODE_JEV_")) delete process.env[key]
+	}
+	rmSync(logDir, { recursive: true, force: true })
+})
+
+describe("OpenCode V1 plugin wiring", () => {
+	it("returns the four decision hooks, the event hook and the /jev command hook", async () => {
+		const { hooks } = await setup()
+		expect(typeof hooks["chat.message"]).toBe("function")
+		expect(typeof hooks["tool.execute.before"]).toBe("function")
+		expect(typeof hooks["permission.ask"]).toBe("function")
+		expect(typeof hooks["event"]).toBe("function")
+		expect(typeof hooks["command.execute.before"]).toBe("function")
+		expect(typeof hooks["config"]).toBe("function")
+	})
+
+	it("registers the jev command without overwriting a user command", async () => {
+		const { hooks } = await setup()
+		const config: any = { command: {} }
+		await hooks["config"](config)
+		expect(config.command.jev).toBeDefined()
+		expect(config.command.jev.template).toBeTruthy()
+
+		const occupied: any = { command: { jev: { template: "custom" } } }
+		await hooks["config"](occupied)
+		expect(occupied.command.jev.template).toBe("custom")
+	})
+
+	it("creates a direct task when remote decisions are unavailable", async () => {
+		const { hooks, client } = await setup()
+		const { message, parts } = userMessage("fix the bug")
+		await hooks["chat.message"]({ sessionID: "s1" }, { message, parts })
+
+		expect(message.model).toEqual({ providerID: "mock", modelID: "normal" })
+		expect(client.promptCalls).toHaveLength(0)
+
+		// OpenCode 1.19.x sends the same array it passed in as output.parts, so the
+		// hook must mutate it in place — reassigning output.parts would be lost.
+		const sent: any[] = []
+		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "" }, { parts: sent })
+		expect(sent[0].text).toContain("phase direct")
+		expect(sent[0].text).toContain("tier normal")
+	})
+
+	it("routes to the strong tier and enters the read-only plan phase", async () => {
+		enableJev()
+		stubFetch([routeAnswers("plan_then_execute", "strong")])
+		const { hooks } = await setup({
+			providerList: {
+				all: [
+					{
+						id: "mock",
+						models: { small: { id: "small" }, normal: { id: "normal" }, strong: { id: "strong" } },
+					},
+				],
+				connected: ["mock"],
+			},
+			toolIds: ["read", "grep", "edit", "write", "bash", "custom_tool"],
+		})
+
+		const { message, parts } = userMessage("refactor the auth module")
+		await hooks["chat.message"]({ sessionID: "s1" }, { message, parts })
+
+		expect(message.model).toEqual({ providerID: "mock", modelID: "strong" })
+		expect(message.system).toContain("READ-ONLY")
+		expect(message.tools).toEqual({
+			read: true,
+			grep: true,
+			edit: false,
+			write: false,
+			bash: true,
+			custom_tool: false,
+		})
+	})
+
+	it("hard-blocks mutating tools and unsafe shell in the plan phase", async () => {
+		enableJev()
+		stubFetch([routeAnswers("plan_then_execute", "normal")])
+		const { hooks } = await setup({
+			providerList: { all: [{ id: "mock", models: { normal: { id: "normal" } } }], connected: ["mock"] },
+		})
+		const { message, parts } = userMessage("plan the refactor")
+		await hooks["chat.message"]({ sessionID: "s1" }, { message, parts })
+
+		const before = hooks["tool.execute.before"]
+		await expect(before({ sessionID: "s1", tool: "edit", callID: "c1" }, { args: { filePath: "a.ts" } })).rejects.toThrow(
+			/starting with "Plan:"/,
+		)
+		await expect(
+			before({ sessionID: "s1", tool: "bash", callID: "c2" }, { args: { command: "git status" } }),
+		).resolves.toBeUndefined()
+		await expect(
+			before({ sessionID: "s1", tool: "bash", callID: "c3" }, { args: { command: "rm -rf src" } }),
+		).rejects.toThrow("read-only")
+
+		// Phase-gate blocks are logged as permission decisions and show up in stats.
+		const stats = { parts: [] as any[] }
+		await vi.waitFor(async () => {
+			await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "stats" }, stats)
+			expect(stats.parts[0]?.text).toContain("permission 2")
+		})
+		expect(stats.parts[0].text).toContain("block 2")
+	})
+
+	it("denies non-read tools through the defensive permission.ask hook", async () => {
+		enableJev()
+		stubFetch([routeAnswers("plan_only", "normal")])
+		const { hooks } = await setup({
+			providerList: { all: [{ id: "mock", models: { normal: { id: "normal" } } }], connected: ["mock"] },
+		})
+		const { message, parts } = userMessage("review this module")
+		await hooks["chat.message"]({ sessionID: "s1" }, { message, parts })
+
+		const edit = { status: "ask" as string }
+		await hooks["permission.ask"]({ sessionID: "s1", type: "edit", metadata: {} }, edit)
+		expect(edit.status).toBe("deny")
+
+		const read = { status: "ask" as string }
+		await hooks["permission.ask"]({ sessionID: "s1", type: "read", metadata: {} }, read)
+		expect(read.status).toBe("ask")
+
+		await expect(
+			hooks["tool.execute.before"]({ sessionID: "s1", tool: "write", callID: "c1" }, { args: {} }),
+		).rejects.toThrow("plan-only phase")
+	})
+
+	it("hard-denies destructive shell commands outside the plan phase", async () => {
+		const { hooks } = await setup()
+		const { message, parts } = userMessage("clean up the repo")
+		await hooks["chat.message"]({ sessionID: "s1" }, { message, parts })
+
+		await expect(
+			hooks["tool.execute.before"]({ sessionID: "s1", tool: "bash", callID: "c1" }, { args: { command: "rm -rf /" } }),
+		).rejects.toThrow("JEV")
+		await expect(
+			hooks["tool.execute.before"]({ sessionID: "s1", tool: "read", callID: "c2" }, { args: { filePath: "a.ts" } }),
+		).resolves.toBeUndefined()
+	})
+
+	it("does not judge idle sessions without task state", async () => {
+		const { hooks, client } = await setup()
+		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+		expect(client.promptCalls).toHaveLength(0)
+	})
+
+	it("injects a correction on retry, then settles when the run finishes", async () => {
+		enableJev()
+		stubFetch([
+			routeAnswers("direct", "normal", 0.5),
+			outcomeAnswers("retry", "incomplete", 2),
+			outcomeAnswers("finish", "none", 4),
+		])
+		const messages = [
+			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "fix the bug" }] },
+			{ info: { role: "assistant", time: { created: 2 } }, parts: [{ type: "text", text: "done" }] },
+		]
+		const { hooks, client } = await setup({ messages })
+
+		const chat = userMessage("fix the bug")
+		await hooks["chat.message"]({ sessionID: "s1" }, chat)
+		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+
+		expect(client.promptCalls).toHaveLength(1)
+		expect(client.promptCalls[0]?.body.parts[0].text).toContain("[jev correction")
+
+		const command = { parts: [] as any[] }
+		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "" }, command)
+		expect(command.parts[0].text).toContain("idle")
+	})
+
+	it("notifies and does not execute when the plan is not accepted", async () => {
+		enableJev()
+		stubFetch([routeAnswers("plan_then_execute", "normal"), outcomeAnswers("finish", "none", 3, 0.4)])
+		const messages = [
+			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "build it" }] },
+			{ info: { role: "assistant", time: { created: 2 } }, parts: [{ type: "text", text: "Plan: 1. do it" }] },
+		]
+		const { hooks, client } = await setup({ messages })
+
+		const chat = userMessage("build it")
+		await hooks["chat.message"]({ sessionID: "s1" }, chat)
+		expect(chat.message.system).toContain("READ-ONLY")
+
+		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+		expect(client.promptCalls).toHaveLength(1)
+		const call = client.promptCalls[0]!
+		expect(call.body.noReply).toBe(true)
+		expect(call.body.parts[0].text).toContain("[jev] Plan was not accepted")
+		expect(call.body.parts[0].text).toContain("execution did not start")
+	})
+
+	it("nudges a planning run without a plan back onto the plan instruction", async () => {
+		enableJev()
+		stubFetch([
+			routeAnswers("plan_then_execute", "normal"),
+			outcomeAnswers("finish", "none", 4),
+			outcomeAnswers("finish", "none", 4),
+		])
+		const messages: Array<{ info: any; parts: any[] }> = [
+			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "build it" }] },
+			{
+				info: { role: "assistant", time: { created: 2 } },
+				parts: [{ type: "text", text: "无法完成：只读规划阶段不能写文件" }],
+			},
+		]
+		const { hooks, client } = await setup({ messages })
+		let clock = 10
+		// Simulate the host running a model turn for each injected prompt.
+		client.session.prompt = vi.fn(async (call: { path: { id: string }; body: any }) => {
+			client.promptCalls.push(call)
+			const text: string = call.body.parts[0].text
+			clock += 1
+			messages.push({ info: { role: "user", time: { created: clock } }, parts: [{ type: "text", text }] })
+			if (text.includes("planning-phase guard")) {
+				clock += 1
+				messages.push({
+					info: { role: "assistant", time: { created: clock } },
+					parts: [{ type: "text", text: "Plan:\n1. create hello.py\n2. run it" }],
+				})
+			} else if (text.includes("[JEV EXECUTION PHASE]")) {
+				clock += 1
+				messages.push({
+					info: { role: "assistant", time: { created: clock } },
+					parts: [{ type: "text", text: "done" }],
+				})
+			}
+			return ok({})
+		})
+
+		const chat = userMessage("build it")
+		await hooks["chat.message"]({ sessionID: "s1" }, chat)
+		expect(chat.message.system).toContain("READ-ONLY")
+
+		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+
+		expect(client.promptCalls).toHaveLength(2)
+		expect(client.promptCalls[0]?.body.parts[0].text).toContain("[jev correction 1/2")
+		expect(client.promptCalls[0]?.body.parts[0].text).toContain("planning-phase guard")
+		expect(client.promptCalls[1]?.body.parts[0].text).toContain("[JEV EXECUTION PHASE]")
+
+		// Self-healing corrections are visible in the decision log and stats.
+		const stats = { parts: [] as any[] }
+		await vi.waitFor(async () => {
+			await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "stats" }, stats)
+			expect(stats.parts[0]?.text).toContain("JEV stats: 4 decisions")
+		})
+		expect(stats.parts[0].text).toContain("outcomes: finish 2, low-confidence 0, corrections 1")
+		expect(stats.parts[0].text).toContain("by phase: planning 2, executing 1")
+	})
+
+	it("stops with a notice when the plan-missing nudges exhaust the budget", async () => {
+		enableJev()
+		process.env["OPENCODE_JEV_MAX_CORRECTIONS"] = "2"
+		stubFetch([routeAnswers("plan_then_execute", "normal")])
+		const messages: Array<{ info: any; parts: any[] }> = [
+			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "build it" }] },
+			{ info: { role: "assistant", time: { created: 2 } }, parts: [{ type: "text", text: "无法完成：只读阶段" }] },
+		]
+		const { hooks, client } = await setup({ messages })
+		let clock = 10
+		client.session.prompt = vi.fn(async (call: { path: { id: string }; body: any }) => {
+			client.promptCalls.push(call)
+			if (call.body.noReply === true) return ok({})
+			clock += 1
+			messages.push({
+				info: { role: "user", time: { created: clock } },
+				parts: [{ type: "text", text: call.body.parts[0].text }],
+			})
+			clock += 1
+			messages.push({
+				info: { role: "assistant", time: { created: clock } },
+				parts: [{ type: "text", text: "还是无法完成" }],
+			})
+			return ok({})
+		})
+
+		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("build it"))
+		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+
+		expect(client.promptCalls).toHaveLength(3)
+		expect(client.promptCalls[0]?.body.parts[0].text).toContain("[jev correction 1/2")
+		expect(client.promptCalls[1]?.body.parts[0].text).toContain("[jev correction 2/2")
+		expect(client.promptCalls[2]?.body.noReply).toBe(true)
+		expect(client.promptCalls[2]?.body.parts[0].text).toContain("corrections budget is exhausted")
+		expect(client.promptCalls[2]?.body.parts[0].text).toContain("execution did not start")
+
+		// Task state is cleared once the budget is gone.
+		const status = { parts: [] as any[] }
+		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "" }, status)
+		expect(status.parts[0].text).toContain("idle")
+
+		// Both nudges and the final budget settlement are recorded in the decision log.
+		const stats = { parts: [] as any[] }
+		await vi.waitFor(async () => {
+			await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "stats" }, stats)
+			expect(stats.parts[0]?.text).toContain("JEV stats: 4 decisions")
+		})
+		expect(stats.parts[0].text).toContain("corrections 2")
+		expect(stats.parts[0].text).toContain("budget-exhausted 1")
+		expect(stats.parts[0].text).toContain("by phase: planning 3, executing 0")
+	})
+
+	it("goes straight to the outcome judge when a plan is delivered", async () => {
+		enableJev()
+		stubFetch([
+			routeAnswers("plan_then_execute", "normal"),
+			outcomeAnswers("finish", "none", 4),
+			outcomeAnswers("finish", "none", 4),
+		])
+		const messages = [
+			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "build it" }] },
+			{ info: { role: "assistant", time: { created: 2 } }, parts: [{ type: "text", text: "Plan:\n1. create file" }] },
+		]
+		const { hooks, client } = await setup({ messages })
+
+		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("build it"))
+		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+
+		expect(client.promptCalls).toHaveLength(1)
+		expect(client.promptCalls[0]?.body.parts[0].text).toContain("[JEV EXECUTION PHASE]")
+		expect(client.promptCalls[0]?.body.parts[0].text).not.toContain("planning-phase guard")
+	})
+
+	it("does not nudge plan_only runs without plan evidence", async () => {
+		enableJev()
+		stubFetch([routeAnswers("plan_only", "normal"), outcomeAnswers("finish", "none", 4)])
+		const messages = [
+			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "review the module" }] },
+			{
+				info: { role: "assistant", time: { created: 2 } },
+				parts: [{ type: "text", text: "Here is my review of the module." }],
+			},
+		]
+		const { hooks, client } = await setup({ messages })
+
+		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("review the module"))
+		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+
+		expect(client.promptCalls).toHaveLength(0)
+	})
+
+	it("summarizes the session decision log with /jev stats", async () => {
+		enableJev()
+		stubFetch([routeAnswers("direct", "normal", 0.5), outcomeAnswers("finish", "none", 4)])
+		const messages = [
+			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "fix the bug" }] },
+			{ info: { role: "assistant", time: { created: 2 } }, parts: [{ type: "text", text: "done" }] },
+		]
+		const { hooks } = await setup({ messages })
+
+		const chat = userMessage("fix the bug")
+		await hooks["chat.message"]({ sessionID: "s1" }, chat)
+		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+
+		const stats = { parts: [] as any[] }
+		await vi.waitFor(async () => {
+			await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "stats" }, stats)
+			expect(stats.parts[0]?.text).toContain("JEV stats: 2 decisions")
+		})
+		expect(stats.parts[0].text).toContain("routes: direct 1")
+		expect(stats.parts[0].text).toContain("outcomes: finish 1")
+		expect(stats.parts[0].text).toContain("JEV calls 2")
+		expect(stats.parts[0].text).toContain("no active task")
+	})
+
+	it("shows zero stats for an unused session and footers for active/off state", async () => {
+		enableJev()
+		stubFetch([routeAnswers("direct", "normal")])
+		const { hooks } = await setup()
+
+		const empty = { parts: [] as any[] }
+		await hooks["command.execute.before"]({ command: "jev", sessionID: "s-unused", arguments: "STATS" }, empty)
+		expect(empty.parts[0]?.text).toContain("JEV stats: 0 decisions")
+		expect(empty.parts[0]?.text).toContain("no active task")
+
+		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("fix the bug"))
+		const active = { parts: [] as any[] }
+		await vi.waitFor(async () => {
+			await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "stats" }, active)
+			expect(active.parts[0]?.text).toContain("1 decisions")
+		})
+		expect(active.parts[0].text).toContain("task t")
+		expect(active.parts[0].text).toContain("corrections 0/2")
+
+		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "off" }, { parts: [] })
+		const off = { parts: [] as any[] }
+		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "stats" }, off)
+		expect(off.parts[0].text).toContain("governor off")
+	})
+
+	it("reports unavailable status for /jev stats without remote configuration", async () => {
+		const { hooks } = await setup()
+		const stats = { parts: [] as any[] }
+		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "stats" }, stats)
+		expect(stats.parts[0].text).toContain("remote decisions unavailable")
+	})
+
+	it("turns governance off and on through /jev", async () => {
+		const { hooks, client } = await setup()
+
+		const off = { parts: [] as any[] }
+		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "off" }, off)
+		expect(off.parts[0].text).toContain("disabled")
+
+		const { message, parts } = userMessage("fix the bug")
+		await hooks["chat.message"]({ sessionID: "s1" }, { message, parts })
+		expect(client.promptCalls).toHaveLength(0)
+
+		const command = { parts: [] as any[] }
+		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "on" }, command)
+		expect(command.parts[0].text).toContain("enabled")
+	})
+})
