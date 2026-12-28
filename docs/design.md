@@ -49,8 +49,6 @@ opencode-sentinel/
 | `plan_ask_execute` 用户确认 | `"chat.message"` | 计划通过后发送 `[jev plan]` 询问；解析下一条用户消息为执行 / 重新规划 / 结束，不重新调用路由 |
 | `permission.action` | `"tool.execute.before"`（辅以 `"permission.ask"`） | 阶段门、确定性规则、JEV 裁决；`ask` 交给宿主原生提示 |
 | `outcome` | `event` → `"session.idle"` | 校验计划或最终交付物；用 `client.session.prompt()` 注入纠正并续跑 |
-| `tool_review` | `"tool.execute.after"` | 对失败/可疑工具结果给出下一步指引并追加到输出（见 §15.1） |
-| 压缩检查点 | `"experimental.session.compacting"` | 向压缩上下文追加治理检查点（见 §15.2） |
 | 状态 | 内存 `Map<sessionID, SessionRuntime>` | V1 无存储钩子，server 重启后从头开始 |
 
 核心生命周期事实：
@@ -186,7 +184,7 @@ body 中携带 `variant`，同时 `chat.params` 也会按任务状态兜底应�
 
 计划被 Outcome Judge 接受后，插件不会自动进入执行，而是：
 
-1. 将状态推进到 `awaiting_plan_decision`，并保存 `planExcerpt`；
+1. 将状态推进到 `awaiting_plan_decision`；
 2. 清空演示记录并发出 `[jev plan]` 询问消息（`noReply: true`）：
    - `1. 执行计划（1 / 执行 / execute）`
    - `2. 重新规划（2 / 重新规划 / replan，可在后面附上修改意见）`
@@ -196,7 +194,7 @@ body 中携带 `variant`，同时 `chat.params` 也会按任务状态兜底应�
 用户在 `chat.message` 中的下一条回复由 `parsePlanDecision` 解析（支持编号、英文关键词、中文关键词，以及“好的，执行”“请重新规划”等前缀）：
 
 - **执行**：任务推进到 `executing`，把 `executionInstruction()` 追加到当前用户消息的 `output.message.system`；模型在同一条用户消息的回合里执行已有计划，不额外调用 `client.session.prompt()`。工具集恢复正常，后续 `session.idle` 的 Outcome Judge 按 executing 阶段校验交付物。
-- **重新规划**：使用 `withoutPlanExcerpt(toPlanPhase(state, "plan_ask_execute"))` 回到只读 `planning`（清除旧计划摘录），套用只读工具集与 `planInstruction`，再追加 `planRevisionInstruction()`；用户消息里的反馈文本随之可见。修订后的计划再次通过校验后会再次发出同样的询问。手动重新规划不消耗自动纠偏预算。
+- **重新规划**：使用 `toPlanPhase(state, "plan_ask_execute")` 回到只读 `planning`，套用只读工具集与 `planInstruction`，再追加 `planRevisionInstruction()`；用户消息里的反馈文本随之可见。修订后的计划再次通过校验后会再次发出同样的询问。手动重新规划不消耗自动纠偏预算。
 - **结束**：清空任务状态并追加 `planStopInstruction()`，要求模型不调用任何工具、只简短确认未执行；这条确认回复收尾时，演示模式仍会输出本次选择。
 - **无法识别**：忽略询问并直接发送了其他任务时，按普通新任务重新路由（旧 `awaiting_plan_decision` 状态被覆盖）。
 
@@ -344,10 +342,7 @@ decisions-<sanitized-session-id>.jsonl
 
 非决策类告警（路由/档位低置信降级、思考强度名称无效/当前模型 variants 不支持跳过、计划未交付、注入失败等）不打印到控制台，而是以纯文本追加到同目录的告警日志：每会话 `warnings-<sanitized-session-id>.log`，无会话的启动告警（如远程决策未配置）写入 `warnings.log`；同样强制 `0600` 权限，写入失败静默忽略。
 
-`decisionKind` 取值：`route`、`permission`、`outcome`、`tool_review`、`compaction`。扩展种类的 `effective` 约定：
-
-- `tool_review`：`continue` / `retry_tool` / `change_approach` / `stop`，降级时追加 ` (degraded: <reason>)`；
-- `compaction`：`preserved`（本地确定性决策，无远程请求）。
+`decisionKind` 取值：`route`、`permission`、`outcome`。
 
 ## 12. 配置
 
@@ -387,15 +382,13 @@ decisions-<sanitized-session-id>.jsonl
 
 ### 13.2 V1 插件接线测试
 
-用测试桩模拟 OpenCode V1 的 `client`、`chat.message`、`tool.execute.before`、`tool.execute.after`、`experimental.session.compacting`、`command.execute.before` 和 `session.idle`，验证：
+用测试桩模拟 OpenCode V1 的 `client`、`chat.message`、`tool.execute.before`、`command.execute.before` 和 `session.idle`，验证：
 
 - 配置无效时权限仍 fail-closed；
 - 路由与 tier 改写、规划只读阶段、phase gate 拦截与日志；
 - permission 的 allow/ask/deny、确定性规则和 JEV 裁决；
 - outcome 的 finish / 低置信 / 不可用 / 纠正预算 / 纠正时档位升级及上限与关闭开关；
 - 规划阶段自愈（拦截指引、缺少计划证据时按预算提示、预算耗尽停止）；
-- 工具复核的失败预筛、敏感跳过、去重、每回合 4 次上限、指引追加与降级不改输出；
-- 压缩检查点内容（阶段、请求、计划摘录、批准操作）与 off / 无任务时跳过；
 - 演示模式默认静默、`/jev demo` 开关与状态显示、任务 settle 后 `[jev demo]` 块包含触发的决策点与效果；
 - `/jev`、`/jev stats`、`/jev off|on`、`/jev demo` 的命令注册与输出；
 - 子会话不治理、降级路径和敏感输入不外发。
@@ -413,15 +406,3 @@ decisions-<sanitized-session-id>.jsonl
 - 并发工具调用逐个裁决，不保证一批调用原子地全部阻止。
 - 不对配置损坏时的 route/outcome 可用性作强保证，但权限不得 fail-open。
 - 不自动上传完整 diff、文件内容、凭据命令或原始决策响应。
-
-## 15. 扩展决策点
-
-### 15.1 工具结果复核（`tool.execute.after`）
-
-确定性预筛先于远程调用：跳过只读/UI 工具；命中非零退出码（`exitCode`/`exit_code`/`exit`）或失败模式（`exit code N`、`command failed`、行首 error/fatal/panic/exception/traceback、常见错误类型与 `ENOENT`/`EACCES` 等、`command not found`、`N failed`）才进入复核。输出含凭据上下文（私钥头、bearer、authorization 头）时整条丢弃不上送；否则按密钥字面量擦除并截断至 1200 字符。
-
-每个用户回合最多 4 次 JEV 请求，按 `callID` 去重；阈值复用 `outcomeConfidence`。外发 state：`active_task`（task_id、phase、original_prompt）+ `tool_result`（tool、脱敏参数、标题、输出、可选 exit_code、prior_reviews）。结论为 `continue` / `retry_tool` / `change_approach` / `stop`；非 `continue` 的指引以 `\n\n` 追加到 `output.output`，模型在同一轮立即可见。失败或低置信降级为 `continue`，不修改输出。
-
-### 15.2 压缩检查点（`experimental.session.compacting`）
-
-本地确定性决策，无远程请求：存在活动任务且未 `/jev off` 时，向 `output.context` 追加 `[JEV CHECKPOINT - preserve across compaction]` 块，包含 task/phase/tier/纠正进度、脱敏截断的原始请求（600）、`plan_to_preserve`（已接受的计划摘录，1200；规划通过并进入执行时保存）、最近 8 条已批准操作（各 120）以及当前阶段约束（规划阶段强调只读，否则强调完成前不得标记结束）。每次压缩记一条 `compaction` / `preserved` 日志；无任务或 off 时不注入也不记日志。

@@ -11,8 +11,6 @@ import {
 	toPlanOnlyPhase,
 	toPlanPhase,
 	withEscalatedTier,
-	withPlanExcerpt,
-	withoutPlanExcerpt,
 	type JevState,
 } from "../src/state.ts"
 
@@ -58,12 +56,6 @@ describe("state machine", () => {
 		expect(executing.taskId).toBe(planning.taskId)
 	})
 
-	it("withoutPlanExcerpt drops a stale plan when the user asks to replan", () => {
-		const state = withPlanExcerpt(toAwaitingPlanDecisionPhase(sampleState()), "Plan: old")
-		expect(withoutPlanExcerpt(state).planExcerpt).toBeUndefined()
-		expect(state.planExcerpt).toBe("Plan: old")
-	})
-
 	it("degrades planning to plan_only", () => {
 		const planning = toPlanPhase(sampleState(), "plan_ask_execute")
 		expect(toPlanOnlyPhase(planning).phase).toBe("plan_only")
@@ -96,19 +88,8 @@ describe("state machine", () => {
 		expect(next.taskId).toBe("t-1")
 	})
 
-	it("withPlanExcerpt trims, bounds and ignores empty plans", () => {
-		const base = sampleState()
-		expect(withPlanExcerpt(base, "   ")).toBe(base)
-		expect(withPlanExcerpt(base, "  Plan: 1. step  ").planExcerpt).toBe("Plan: 1. step")
-		const long = withPlanExcerpt(base, "p".repeat(2000))
-		expect(long.planExcerpt?.length).toBe(1200)
-	})
-
 	it("restores valid persisted state", () => {
-		const state = {
-			...toPlanPhase({ ...sampleState(), correctionsUsed: 1 }, "plan_ask_execute"),
-			planExcerpt: "Plan: 1. do it",
-		}
+		const state = toPlanPhase({ ...sampleState(), correctionsUsed: 1 }, "plan_ask_execute")
 		const restored = restoreState(JSON.parse(JSON.stringify(state)))
 		expect(restored).toEqual(state)
 	})
@@ -122,6 +103,5 @@ describe("state machine", () => {
 		expect(restoreState({ ...sampleState(), correctionsUsed: -1 })).toBeUndefined()
 		expect(restoreState({ ...sampleState(), correctionsUsed: 1.5 })).toBeUndefined()
 		expect(restoreState({ ...sampleState(), variant: 42 })).toBeUndefined()
-		expect(restoreState({ ...sampleState(), planExcerpt: 42 })).toBeUndefined()
 	})
 })

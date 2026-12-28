@@ -1,7 +1,7 @@
 /**
  * OpenCode Sentinel: JEV decision points for OpenCode (V1 plugin API, OpenCode 1.19.x).
  *
- * Six decision points, mapped onto OpenCode's V1 plugin hooks:
+ * Four decision points, mapped onto OpenCode's V1 plugin hooks:
  *   1. route       — chat.message: plan_strategy + tier, applying a
  *                    reasoning-effort variant on the current model for this run
  *   2. plan phase  — chat.message: read-only instruction in `message.system` +
@@ -10,10 +10,6 @@
  *                    (JEV `ask` falls through to OpenCode's native prompt)
  *   4. outcome     — event `session.idle`: judge the finished run, then inject
  *                    a bounded correction and continue the same session
- *   5. tool review — tool.execute.after: failed/suspicious tool output gets a
- *                    JEV next-step hint appended in the same run
- *   6. compaction  — experimental.session.compacting: append a governance
- *                    checkpoint so task state, plan and budget survive compaction
  *
  * State lives in memory per session (the V1 plugin API has no storage hook).
  * The `/jev` command is registered through the config hook.
@@ -24,7 +20,6 @@ import { promisify } from "node:util"
 import type { Hooks, Plugin, PluginInput } from "@opencode-ai/plugin"
 import type { Message, Part, Permission as OpenCodePermission } from "@opencode-ai/sdk"
 import { createJevClient, type JevClient } from "./src/client.ts"
-import { buildCompactionCheckpoint } from "./src/compaction.ts"
 import { defaultLogDir, loadConfig, MAX_CORRECTIONS_HARD_CAP, type JevConfig } from "./src/config.ts"
 import { describeSkipReason, formatConfidence, formatDemoSummary } from "./src/demo.ts"
 import type { EvidenceContextMessage } from "./src/evidence.ts"
@@ -53,21 +48,10 @@ import {
 	escalateTier,
 	toAwaitingPlanDecisionPhase,
 	toExecutingPhase,
-	toPlanOnlyPhase,
 	toPlanPhase,
 	withEscalatedTier,
-	withPlanExcerpt,
-	withoutPlanExcerpt,
 	type JevState,
 } from "./src/state.ts"
-import {
-	decideToolReview,
-	MAX_TOOL_REVIEWS_PER_RUN,
-	sanitizeToolOutput,
-	toolExitCode,
-	toolResultNeedsReview,
-	toolReviewGuidance,
-} from "./src/toolReview.ts"
 
 const execFileAsync = promisify(execFile)
 /** Prompts the plugin injects itself; they must never be routed as new tasks. */
@@ -113,12 +97,6 @@ interface SessionRuntime {
 	/** A second idle notice arrived while busy; judge again afterwards. */
 	idlePending: boolean
 	off: boolean
-	/** Tool call ids already reviewed in this user turn (dedupe hook retries). */
-	reviewedToolCalls: Set<string>
-	/** JEV tool-review requests made in this user turn (bounded per run). */
-	toolReviewCount: number
-	/** `tool:choice` summaries of non-continue reviews in this user turn. */
-	toolReviews: string[]
 	/** Demo mode: append the decision points triggered by a task after it settles. */
 	demo: boolean
 	/** Human-readable demo lines collected for the current task. */
@@ -186,9 +164,6 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 				busy: false,
 				idlePending: false,
 				off: false,
-				reviewedToolCalls: new Set(),
-				toolReviewCount: 0,
-				toolReviews: [],
 				demo: false,
 				demoEvents: [],
 			}
@@ -575,7 +550,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 
 				if (verdict.kind === "settle") {
 					if (state.phase === "planning" && verdict.reason === "finish") {
-						const next = toAwaitingPlanDecisionPhase(withPlanExcerpt(state, run.assistantText))
+						const next = toAwaitingPlanDecisionPhase(state)
 						entry.task = next
 						recordDemo(entry, `${outcomeDemo}：计划通过，等待用户选择（执行 / 重新规划 / 结束）`)
 						await flushDemo(sessionID, entry)
@@ -680,11 +655,6 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 			if (text === "" || HOST_COMMAND.test(text) || PLUGIN_TEXT.test(text)) return
 			if (await isChildSession(sessionID)) return
 
-			// A new user turn starts a fresh tool-review budget.
-			entry.reviewedToolCalls.clear()
-			entry.toolReviewCount = 0
-			entry.toolReviews = []
-
 			const previous = entry.task
 
 			// A new task starts with a fresh demo transcript.
@@ -703,7 +673,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 						return
 					}
 					if (choice === "replan") {
-						const next = withoutPlanExcerpt(toPlanPhase(previous, "plan_ask_execute"))
+						const next = toPlanPhase(previous, "plan_ask_execute")
 						entry.task = next
 						recordDemo(entry, "规划策略 → plan_ask_execute：用户选择重新规划，重新进入只读计划阶段")
 						await applyPlanInstructions(next, output)
@@ -945,94 +915,6 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 				entry.approvedActions.push(summary)
 				if (entry.approvedActions.length > 20) entry.approvedActions.shift()
 			}
-		},
-
-		// ── Decision 5: tool result review (same run) ─────────────────────────
-		async "tool.execute.after"(input, output) {
-			const entry = runtime(input.sessionID)
-			if (entry.off) return
-			const state = entry.task
-			if (state === undefined || config === undefined || jev === undefined) return
-			if (entry.toolReviewCount >= MAX_TOOL_REVIEWS_PER_RUN) return
-			if (entry.reviewedToolCalls.has(input.callID)) return
-			entry.reviewedToolCalls.add(input.callID)
-
-			const text = typeof output.output === "string" ? output.output : ""
-			if (!toolResultNeedsReview(input.tool, { title: output.title, output: text, metadata: output.metadata })) return
-			const sanitized = sanitizeToolOutput(text, [config.apiKey])
-			if (sanitized === undefined) return
-
-			entry.toolReviewCount += 1
-			const taskId = state.taskId
-			const review = await decideToolReview(jev.decide, config, {
-				taskId,
-				phase: state.phase,
-				originalPrompt: state.originalPrompt,
-				tool: input.tool,
-				args: input.args,
-				title: typeof output.title === "string" ? output.title : undefined,
-				output: sanitized,
-				exitCode: toolExitCode(output.metadata),
-				priorReviews: entry.toolReviews,
-			})
-			if (entry.task?.taskId !== taskId) return
-
-			logDecision(input.sessionID, {
-				decisionKind: "tool_review",
-				taskId,
-				questions: ["tool_review"],
-				effective:
-					review.degradedReason !== undefined
-						? `${review.choice} (degraded: ${review.degradedReason})`
-						: review.choice,
-				...(review.degradedReason === undefined && review.confidence !== undefined
-					? { answers: { tool_review: { type: "choice", value: review.choice, confidence: review.confidence } } }
-					: {}),
-				...(review.errorReason !== undefined ? { error: review.errorReason } : {}),
-				...(review.latencyMs !== undefined ? { latencyMs: review.latencyMs } : {}),
-				...(review.usage !== undefined ? { usage: review.usage } : {}),
-			})
-
-			const guidance = toolReviewGuidance(review.choice, review.confidence)
-			const reviewEffect =
-				review.choice === "continue"
-					? review.degradedReason !== undefined
-						? "降级为 continue，不追加指引"
-						: "输出无需干预，不追加指引"
-					: "已将指引追加到工具输出"
-			recordDemo(
-				entry,
-				`工具结果复核 → ${input.tool}：${review.choice}${
-					review.degradedReason !== undefined
-						? `（降级：${review.degradedReason}）`
-						: formatConfidence(review.confidence)
-				}，${reviewEffect}`,
-			)
-			if (guidance === undefined) return
-			output.output = text === "" ? guidance : `${text}\n\n${guidance}`
-			entry.toolReviews.push(`${input.tool}:${review.choice}`)
-		},
-
-		// ── Decision 6: preserve governance state across compaction ───────────
-		async "experimental.session.compacting"(input, output) {
-			const entry = sessions.get(input.sessionID)
-			if (entry === undefined || entry.off || entry.task === undefined) return
-			const state = entry.task
-			output.context.push(
-				buildCompactionCheckpoint({
-					state,
-					approvedActions: entry.approvedActions,
-					maxCorrections: config?.maxCorrections ?? MAX_CORRECTIONS_HARD_CAP,
-					...(config !== undefined ? { secretLiterals: [config.apiKey] } : {}),
-				}),
-			)
-			logDecision(input.sessionID, {
-				decisionKind: "compaction",
-				taskId: state.taskId,
-				questions: ["checkpoint"],
-				effective: "preserved",
-			})
-			recordDemo(entry, "压缩保留 → preserved：已向压缩上下文注入治理检查点")
 		},
 
 		// ── Decision 4: settle boundary ───────────────────────────────────────

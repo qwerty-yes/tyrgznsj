@@ -112,19 +112,6 @@ function outcomeAnswers(action: string, issue: string, quality: number, confiden
 	}
 }
 
-function toolReviewAnswers(choice: string, confidence = 0.95): unknown {
-	return {
-		answers: {
-			tool_review: {
-				type: "choice",
-				choice,
-				confidence,
-				probabilities: { continue: 0, retry_tool: 0, change_approach: 0, stop: 0, [choice]: 1 },
-			},
-		},
-	}
-}
-
 function stubFetch(responses: unknown[]): void {
 	let index = 0
 	vi.stubGlobal(
@@ -165,12 +152,12 @@ describe("OpenCode V1 plugin wiring", () => {
 		expect(typeof hooks["chat.message"]).toBe("function")
 		expect(typeof hooks["chat.params"]).toBe("function")
 		expect(typeof hooks["tool.execute.before"]).toBe("function")
-		expect(typeof hooks["tool.execute.after"]).toBe("function")
 		expect(typeof hooks["permission.ask"]).toBe("function")
 		expect(typeof hooks["event"]).toBe("function")
 		expect(typeof hooks["command.execute.before"]).toBe("function")
 		expect(typeof hooks["config"]).toBe("function")
-		expect(typeof hooks["experimental.session.compacting"]).toBe("function")
+		expect(hooks["tool.execute.after"]).toBeUndefined()
+		expect(hooks["experimental.session.compacting"]).toBeUndefined()
 	})
 
 	it("registers the jev command without overwriting a user command", async () => {
@@ -825,184 +812,9 @@ describe("OpenCode V1 plugin wiring", () => {
 		expect(command.parts[0].text).toContain("enabled")
 	})
 
-	it("appends JEV guidance to a failed tool result in the same run", async () => {
-		enableJev()
-		stubFetch([routeAnswers("direct", "normal"), toolReviewAnswers("retry_tool")])
-		const { hooks } = await setup()
-
-		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("fix the failing tests"))
-		const output = { title: "npm test", output: "Tests failed: 3 failed", metadata: { exitCode: 1 } }
-		await hooks["tool.execute.after"](
-			{ sessionID: "s1", tool: "bash", callID: "c1", args: { command: "npm test" } },
-			output,
-		)
-		expect(output.output).toContain("Tests failed: 3 failed")
-		expect(output.output).toContain("[jev tool review: retry_tool (confidence 0.95)]")
-
-		const stats = { parts: [] as any[] }
-		await vi.waitFor(async () => {
-			await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "stats" }, stats)
-			expect(stats.parts[0]?.text).toContain("tool-review 1")
-		})
-		expect(stats.parts[0].text).toContain("tool reviews: continue 0, retry 1, change-approach 0, stop 0, degraded 0")
-	})
-
-	it("skips tool reviews for clean, read-only, sensitive and duplicate results", async () => {
-		enableJev()
-		stubFetch([routeAnswers("direct", "normal"), toolReviewAnswers("stop")])
-		const { hooks } = await setup()
-		const after = hooks["tool.execute.after"]
-
-		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("fix the failing tests"))
-
-		const readOut = { title: "", output: "Error: ENOENT missing", metadata: {} }
-		await after({ sessionID: "s1", tool: "read", callID: "c1", args: { filePath: ".env" } }, readOut)
-		expect(readOut.output).toBe("Error: ENOENT missing")
-
-		const cleanOut = { title: "", output: "build ok", metadata: { exitCode: 0 } }
-		await after({ sessionID: "s1", tool: "bash", callID: "c2", args: { command: "npm run build" } }, cleanOut)
-		expect(cleanOut.output).toBe("build ok")
-
-		const secretOut = { title: "", output: "Error: -----BEGIN RSA PRIVATE KEY-----\nsecret", metadata: {} }
-		await after({ sessionID: "s1", tool: "bash", callID: "c3", args: {} }, secretOut)
-		expect(secretOut.output).toBe("Error: -----BEGIN RSA PRIVATE KEY-----\nsecret")
-
-		const failedOut = { title: "bash", output: "Error: boom", metadata: { exitCode: 1 } }
-		await after({ sessionID: "s1", tool: "bash", callID: "c4", args: {} }, failedOut)
-		expect(failedOut.output).toContain("[jev tool review: stop (confidence 0.95)]")
-
-		const duplicateOut = { title: "bash", output: "Error: boom again", metadata: { exitCode: 1 } }
-		await after({ sessionID: "s1", tool: "bash", callID: "c4", args: {} }, duplicateOut)
-		expect(duplicateOut.output).toBe("Error: boom again")
-
-		const stats = { parts: [] as any[] }
-		await vi.waitFor(async () => {
-			await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "stats" }, stats)
-			expect(stats.parts[0]?.text).toContain("tool-review 1")
-		})
-		expect(stats.parts[0].text).toContain("JEV calls 2")
-		expect(stats.parts[0].text).toContain("tool reviews: continue 0, retry 0, change-approach 0, stop 1, degraded 0")
-	})
-
-	it("leaves the output untouched when the tool review degrades", async () => {
-		enableJev()
-		stubFetch([routeAnswers("direct", "normal"), { answers: {} }])
-		const { hooks } = await setup()
-
-		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("fix the failing tests"))
-		const output = { title: "bash", output: "Error: boom", metadata: { exitCode: 1 } }
-		await hooks["tool.execute.after"]({ sessionID: "s1", tool: "bash", callID: "c1", args: {} }, output)
-		expect(output.output).toBe("Error: boom")
-
-		const stats = { parts: [] as any[] }
-		await vi.waitFor(async () => {
-			await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "stats" }, stats)
-			expect(stats.parts[0]?.text).toContain("tool-review 1")
-		})
-		expect(stats.parts[0].text).toContain(
-			"tool reviews: continue 1, retry 0, change-approach 0, stop 0, degraded 1",
-		)
-	})
-
-	it("caps tool reviews at four JEV requests per user turn and resets on the next message", async () => {
-		enableJev()
-		stubFetch([
-			routeAnswers("direct", "normal"),
-			toolReviewAnswers("retry_tool"),
-			toolReviewAnswers("retry_tool"),
-			toolReviewAnswers("retry_tool"),
-			toolReviewAnswers("retry_tool"),
-			routeAnswers("direct", "normal"),
-			toolReviewAnswers("retry_tool"),
-		])
-		const { hooks } = await setup()
-		const after = hooks["tool.execute.after"]
-
-		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("fix the failing tests"))
-		for (let index = 0; index < 5; index += 1) {
-			const output = { title: "bash", output: `Error: failure ${index}`, metadata: { exitCode: 1 } }
-			await after({ sessionID: "s1", tool: "bash", callID: `c${index}`, args: {} }, output)
-			if (index < 4) expect(output.output).toContain("[jev tool review: retry_tool")
-			else expect(output.output).toBe("Error: failure 4")
-		}
-
-		const stats = { parts: [] as any[] }
-		await vi.waitFor(async () => {
-			await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "stats" }, stats)
-			expect(stats.parts[0]?.text).toContain("tool-review 4")
-		})
-		expect(stats.parts[0].text).toContain("JEV calls 5")
-
-		// The next user turn resets the review budget.
-		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("also fix the lint errors"))
-		const output = { title: "bash", output: "Error: lint failed", metadata: { exitCode: 1 } }
-		await after({ sessionID: "s1", tool: "bash", callID: "c9", args: {} }, output)
-		expect(output.output).toContain("[jev tool review: retry_tool")
-	})
-
-	it("appends a governance checkpoint when the session is compacted", async () => {
-		enableJev()
-		stubFetch([routeAnswers("plan_ask_execute", "normal")])
-		const { hooks } = await setup()
-
-		const unused = { context: [] as string[] }
-		await hooks["experimental.session.compacting"]({ sessionID: "s-unused" }, unused)
-		expect(unused.context).toEqual([])
-
-		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("refactor the auth module"))
-
-		const output = { context: [] as string[] }
-		await hooks["experimental.session.compacting"]({ sessionID: "s1" }, output)
-		expect(output.context).toHaveLength(1)
-		expect(output.context[0]).toContain("[JEV CHECKPOINT - preserve across compaction]")
-		expect(output.context[0]).toContain("phase: planning")
-		expect(output.context[0]).toContain("original_request: refactor the auth module")
-		expect(output.context[0]).toContain("read-only planning phase is still active")
-
-		const stats = { parts: [] as any[] }
-		await vi.waitFor(async () => {
-			await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "stats" }, stats)
-			expect(stats.parts[0]?.text).toContain("compaction 1")
-		})
-		expect(stats.parts[0].text).toContain("compaction: preserved 1")
-
-		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "off" }, { parts: [] })
-		const off = { context: [] as string[] }
-		await hooks["experimental.session.compacting"]({ sessionID: "s1" }, off)
-		expect(off.context).toEqual([])
-	})
-
-	it("keeps the accepted plan excerpt in the checkpoint while executing", async () => {
-		enableJev()
-		stubFetch([routeAnswers("plan_ask_execute", "normal"), outcomeAnswers("finish", "none", 4)])
-		const messages = [
-			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "build it" }] },
-			{
-				info: { role: "assistant", time: { created: 2 } },
-				parts: [{ type: "text", text: "Plan:\n1. create hello.py\n2. run it" }],
-			},
-		]
-		const { hooks } = await setup({ messages })
-
-		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("build it"))
-		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
-
-		const awaiting = { context: [] as string[] }
-		await hooks["experimental.session.compacting"]({ sessionID: "s1" }, awaiting)
-		expect(awaiting.context[0]).toContain("phase: awaiting_plan_decision")
-		expect(awaiting.context[0]).toContain("waiting for the user to choose execute, replan, or stop")
-
-		const reply = userMessage("执行")
-		await hooks["chat.message"]({ sessionID: "s1" }, reply)
-		const out = { context: [] as string[] }
-		await hooks["experimental.session.compacting"]({ sessionID: "s1" }, out)
-		expect(out.context[0]).toContain("phase: executing")
-		expect(out.context[0]).toContain("plan_to_preserve: Plan:\n1. create hello.py\n2. run it")
-	})
-
 	it("appends a demo summary of triggered decision points when demo mode is on", async () => {
 		enableJev()
-		stubFetch([routeAnswers("direct", "normal"), toolReviewAnswers("retry_tool"), outcomeAnswers("finish", "none", 4)])
+		stubFetch([routeAnswers("direct", "normal"), outcomeAnswers("finish", "none", 4)])
 		const messages = [
 			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "fix the bug" }] },
 			{ info: { role: "assistant", time: { created: 2 } }, parts: [{ type: "text", text: "done" }] },
@@ -1025,12 +837,6 @@ describe("OpenCode V1 plugin wiring", () => {
 		expect(demoOn.parts[0].text).toContain("demo mode: on")
 
 		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("fix the bug"))
-		const failedOut = { title: "bash", output: "Error: boom", metadata: { exitCode: 1 } }
-		await hooks["tool.execute.after"]({ sessionID: "s1", tool: "bash", callID: "c1", args: {} }, failedOut)
-		expect(failedOut.output).toContain("[jev tool review: retry_tool")
-
-		const compaction = { context: [] as string[] }
-		await hooks["experimental.session.compacting"]({ sessionID: "s1" }, compaction)
 		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
 
 		expect(client.promptCalls).toHaveLength(1)
@@ -1040,8 +846,6 @@ describe("OpenCode V1 plugin wiring", () => {
 		expect(demoText).toContain("[jev demo] 演示模式")
 		expect(demoText).toContain("规划策略 → direct（置信 0.95）：直接执行")
 		expect(demoText).toContain("模型档位 → normal（置信 0.95）：切换为思考强度 high")
-		expect(demoText).toContain("工具结果复核 → bash：retry_tool（置信 0.95），已将指引追加到工具输出")
-		expect(demoText).toContain("压缩保留 → preserved：已向压缩上下文注入治理检查点")
 		expect(demoText).toContain("结果校验 → settle (finish)（action 置信 0.95）：任务完成")
 	})
 

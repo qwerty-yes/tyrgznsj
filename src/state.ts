@@ -27,8 +27,6 @@ export interface JevState {
 	correctionsUsed: number
 	/** Reasoning-effort variant applied to this task, when OpenCode supports it. */
 	variant?: string
-	/** Scrubbed excerpt of the accepted plan, kept for compaction checkpoints. */
-	planExcerpt?: string
 }
 
 const PHASES: readonly JevPhase[] = ["direct", "planning", "executing", "plan_only", "awaiting_plan_decision"]
@@ -66,13 +64,6 @@ export function toExecutingPhase(state: JevState): JevState {
 	return { ...state, phase: "executing" }
 }
 
-/** Drop a stale plan excerpt when the user requests a fresh plan. */
-export function withoutPlanExcerpt(state: JevState): JevState {
-	const next = { ...state }
-	delete next.planExcerpt
-	return next
-}
-
 /** Degrade to plan_only (used when auto-execution is unavailable). */
 export function toPlanOnlyPhase(state: JevState): JevState {
 	return { ...state, phase: "plan_only" }
@@ -80,14 +71,6 @@ export function toPlanOnlyPhase(state: JevState): JevState {
 
 export function consumeCorrection(state: JevState): JevState {
 	return { ...state, correctionsUsed: state.correctionsUsed + 1 }
-}
-
-const MAX_PLAN_EXCERPT_CHARS = 1200
-
-/** Store a bounded plan excerpt for compaction checkpoints. */
-export function withPlanExcerpt(state: JevState, plan: string): JevState {
-	const excerpt = plan.trim().slice(0, MAX_PLAN_EXCERPT_CHARS)
-	return excerpt === "" ? state : { ...state, planExcerpt: excerpt }
 }
 
 export function correctionsRemaining(state: JevState, maxCorrections: number): number {
@@ -123,7 +106,6 @@ export function restoreState(data: unknown): JevState | undefined {
 		return undefined
 	}
 	if (raw["variant"] !== undefined && typeof raw["variant"] !== "string") return undefined
-	if (raw["planExcerpt"] !== undefined && typeof raw["planExcerpt"] !== "string") return undefined
 	return {
 		schemaVersion: 1,
 		taskId: raw["taskId"],
@@ -132,6 +114,5 @@ export function restoreState(data: unknown): JevState | undefined {
 		tier: raw["tier"] as JevTier,
 		correctionsUsed: raw["correctionsUsed"],
 		...(raw["variant"] !== undefined ? { variant: raw["variant"] as string } : {}),
-		...(raw["planExcerpt"] !== undefined ? { planExcerpt: raw["planExcerpt"] as string } : {}),
 	}
 }

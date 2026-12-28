@@ -18,6 +18,9 @@
   excerpt and re-enters read-only planning, or clears the task without
   executing; the plan's variant is preserved. `OPENCODE_JEV_PLAN_AUTO_EXECUTE` is
   removed.
+- Removed the `tool_review` (`tool.execute.after`) and compaction checkpoint
+  (`experimental.session.compacting`) decision points, along with their stats
+  and log fields and the `planExcerpt` state field.
 
 ## 0.2.0
 
