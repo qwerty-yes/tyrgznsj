@@ -4,9 +4,9 @@
 
 A decision governance layer for [OpenCode](https://opencode.ai), powered by JEV.
 
-**Planning · Model Routing · Permission Control · Outcome Validation**
+**Planning · Model Routing · Permission Control · Outcome Validation · Task Continuity · Tool Review · Compaction**
 
-OpenCode Sentinel places confidence-aware decisions at four points in the OpenCode agent loop: how a task should start, which model should handle it, whether a tool may proceed, and whether the task is actually ready to finish.
+OpenCode Sentinel places confidence-aware decisions across the OpenCode agent loop: how a task should start, which model should handle it, whether a tool may proceed, and whether the task is actually ready to finish — plus task continuity on follow-up messages, tool-result review mid-run, and governance checkpoints that survive compaction.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![OpenCode 1.19.x](https://img.shields.io/badge/OpenCode-1.19.x-6f42c1)
@@ -19,7 +19,7 @@ OpenCode Sentinel places confidence-aware decisions at four points in the OpenCo
 
 </div>
 
-## Four decision points
+## Decision points
 
 | Decision | OpenCode V1 hook | Output |
 |---|---|---|
@@ -27,6 +27,14 @@ OpenCode Sentinel places confidence-aware decisions at four points in the OpenCo
 | Model tier | `chat.message` → `message.model` | `small` / `normal` / `strong` |
 | Permission | `tool.execute.before` (+ `permission.ask` when the host fires it) | allow / ask / deny |
 | Outcome | `event: session.idle` | `finish` / `retry` / `replan` |
+
+Three additional decision points extend the same loop:
+
+| Decision | OpenCode V1 hook | Output |
+|---|---|---|
+| Task relation | `chat.message` while a task is active | `continue_task` / `new_task` / `cancel_task` |
+| Tool result review | `tool.execute.after` | `continue` / `retry_tool` / `change_approach` / `stop` |
+| Compaction checkpoint | `experimental.session.compacting` | governance checkpoint appended to the compaction context |
 
 `plan_strategy` and `tier` share one JEV request. A `plan_then_execute` task spends one additional outcome request to validate the plan before execution. Planning revisions and execution corrections share a hard budget of **2** automatic corrections.
 
@@ -88,7 +96,7 @@ export OPENCODE_JEV_MODEL_STRONG="deepseek:deepseek-flash"
 
 Model refs use `provider:modelId` (a colon; the model ID may itself contain `/`). The model must exist in OpenCode's catalogue and its provider must be authenticated. Environment variables are read when the plugin loads — restart OpenCode after changing them.
 
-**4. Run OpenCode** and submit a task. Use `/jev` to inspect the current task, `/jev stats` to summarize this session's decisions (routes, permissions, outcomes, JEV calls/latency/tokens), and `/jev off` / `/jev on` to toggle OpenCode Sentinel for the session. The command is registered through the plugin's `config` hook; if your build does not list it, add it manually:
+**4. Run OpenCode** and submit a task. Use `/jev` to inspect the current task, `/jev stats` to summarize this session's decisions (routes, permissions, outcomes, task switches, tool reviews, compaction checkpoints, JEV calls/latency/tokens), and `/jev off` / `/jev on` to toggle OpenCode Sentinel for the session. The command is registered through the plugin's `config` hook; if your build does not list it, add it manually:
 
 ```jsonc
 {
@@ -124,9 +132,12 @@ Invalid configuration degrades instead of crashing: routing falls back to `direc
 
 - **Route** — `chat.message` calls JEV before the user message is saved and rewrites `output.message.model`, so the tier applies to that run without a session-wide switch. Guards keep the current model (with a one-time warning) when the user manually changed it, the model is not in the catalogue, the context exceeds its window, the model cannot accept images, or the provider is not authenticated.
 - **Plan phase** — the read-only instruction is appended to `output.message.system` (OpenCode appends `message.system` to the request system prompt), and `output.message.tools` marks non-read tools as disabled. `tool.execute.before` enforces the same gate with full arguments; shell commands must match the read-only allowlist. A blocked call returns guidance telling the model to deliver the plan as text (`Plan:` header). If a planning run ends without any plan evidence, the governor nudges the model back onto the plan instruction (sharing the corrections budget) instead of rejecting it outright; when the budget is exhausted it stops and leaves a `[jev]` notice.
-- **Stats** — `/jev stats` aggregates the session's JSONL decision log: route distribution and tier skips, permission allow/ask/block counts, outcome finish/correction/budget outcomes by phase, plus JEV call count, latency and token usage. It reads the log file, so it also covers decisions made before a restart.
+- **Stats** — `/jev stats` aggregates the session's JSONL decision log: route distribution and tier skips, permission allow/ask/block counts, outcome finish/correction/budget outcomes by phase, plus task-switch, tool-review and compaction counts when present, and JEV call count, latency and token usage. It reads the log file, so it also covers decisions made before a restart.
 - **Permission** — `tool.execute.before` runs before the tool's own permission request: it enforces the phase gate, deterministic hard-deny rules, and the JEV verdict. A JEV `allow` proceeds (OpenCode's own prompt still applies if configured); `deny` throws and blocks the call; `ask` falls through to OpenCode's native permission prompt. The `permission.ask` hook is also implemented for builds that fire it, but OpenCode 1.19.x does not.
 - **Outcome** — `event: session.idle` marks the end of a run. The judge reads `client.session.messages()`, converts the latest run's tool parts into tool evidence, and on `retry`/`replan` calls `client.session.prompt()` with a bounded correction. Each correction escalates the task's model tier by one step (`small → normal → strong`) up to `OPENCODE_JEV_CORRECTION_MAX_TIER`, honoring the same manual-override, catalogue and auth guards; the escalated model is used for the correction prompt. An accepted plan is continued with an execution prompt on the routed model.
+- **Task switch** — when a user message arrives while a task is still active, `chat.message` first asks JEV whether it `continue_task`, starts a `new_task` or `cancel_task`. `continue_task` keeps the task id, phase, plan excerpt, approved actions and correction budget, appends the follow-up to the original request, restores the routed model under the same guards, and re-injects the read-only plan instruction when the task is still in a plan phase. `cancel_task` clears the task state and stops without creating a new task. Low confidence or a failed request degrades to `new_task` (the previous behavior) and logs the reason.
+- **Tool review** — after a mutating/shell/custom tool finishes, `tool.execute.after` applies deterministic checks (non-zero exit code or failure patterns in the title/output); read-only and UI tools are never reviewed, and sensitive outputs are dropped instead of sent. Suspicious results are capped at **4** JEV requests per user turn (deduplicated by call id) and classified as `continue`, `retry_tool`, `change_approach` or `stop`. Non-`continue` guidance is appended to `output.output` so the model sees it in the same run; failures degrade to `continue` and leave the output untouched.
+- **Compaction** — `experimental.session.compacting` appends a `[JEV CHECKPOINT]` block to the compaction context while a task is active: task id, phase, tier, correction budget, original request, the accepted plan excerpt (saved when planning transitions to executing), recent approved actions and the active phase constraint. Each checkpoint is logged as a `compaction` decision.
 - **Subagents** — child sessions (those with a `parentID`) are not governed; they inherit the parent's routing.
 
 ## Limitations
@@ -134,7 +145,8 @@ Invalid configuration degrades instead of crashing: routing falls back to `direc
 - Workflow control, not an OS sandbox: the plugin runs with the same privileges as OpenCode.
 - OpenCode 1.19.x does not fire the plugin `permission.ask` hook; JEV `ask` therefore defers to the host's native prompt, which may auto-allow when the user configured it that way.
 - `message.tools` is stored but not enforced by OpenCode 1.19.x; the plan gate relies on `tool.execute.before`.
-- Task state is in memory only and is not restored after a server restart.
+- Task state is in memory only and is not restored after a server restart; the compaction checkpoint only helps the host's summary retain governance facts, it does not rebuild plugin state.
+- Tool-result review is opportunistic: if the host does not fire `tool.execute.after` or compaction hooks, those decision points stay inert, and the 4-review budget resets on each new user message.
 - `/jev` runs a model turn to surface its status line; OpenCode has no server-side status bar API.
 - The outcome judge depends on the `session.idle` event and on the session message format; host API changes may require updates.
 

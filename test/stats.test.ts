@@ -49,7 +49,10 @@ describe("summarizeDecisions", () => {
 
 		const stats = summarizeDecisions(entries)
 		expect(stats.total).toBe(15)
-		expect(stats.byKind).toEqual({ route: 4, permission: 4, outcome: 7 })
+		expect(stats.byKind).toEqual({ route: 4, permission: 4, outcome: 7, switch: 0, tool_review: 0, compaction: 0 })
+		expect(stats.switch).toEqual({ continueTask: 0, newTask: 0, cancelTask: 0, degraded: 0 })
+		expect(stats.toolReview).toEqual({ continue: 0, retryTool: 0, changeApproach: 0, stop: 0, degraded: 0 })
+		expect(stats.compaction).toEqual({ preserved: 0 })
 		expect(stats.route).toEqual({ direct: 1, planOnly: 1, planThenExecute: 1, tierKept: 1, unavailable: 1 })
 		expect(stats.permission).toEqual({ allow: 1, ask: 1, deny: 2 })
 		expect(stats.outcome).toEqual({
@@ -77,5 +80,42 @@ describe("summarizeDecisions", () => {
 		expect(text).toContain("routes: direct 1, plan_only 0, plan_then_execute 0")
 		expect(text).toContain("outcomes: finish 1")
 		expect(text).toContain("session s1 | no active task")
+		expect(text).not.toContain("switches:")
+	})
+
+	it("classifies switch, tool-review and compaction decisions", () => {
+		const entries: DecisionLogEntry[] = [
+			entry({ decisionKind: "switch", effective: "continue_task" }),
+			entry({ decisionKind: "switch", effective: "new_task (degraded: low confidence 0.40 < 0.8)" }),
+			entry({ decisionKind: "switch", effective: "cancel_task" }),
+			entry({ decisionKind: "tool_review", effective: "retry_tool", latencyMs: 10 }),
+			entry({ decisionKind: "tool_review", effective: "change_approach", latencyMs: 11 }),
+			entry({ decisionKind: "tool_review", effective: "stop", latencyMs: 12 }),
+			entry({ decisionKind: "tool_review", effective: "continue (degraded: unavailable (http_500))", error: "http_500" }),
+			entry({ decisionKind: "compaction", effective: "preserved" }),
+		]
+
+		const stats = summarizeDecisions(entries)
+		expect(stats.total).toBe(8)
+		expect(stats.byKind).toEqual({ route: 0, permission: 0, outcome: 0, switch: 3, tool_review: 4, compaction: 1 })
+		expect(stats.switch).toEqual({ continueTask: 1, newTask: 1, cancelTask: 1, degraded: 1 })
+		expect(stats.toolReview).toEqual({
+			continue: 1,
+			retryTool: 1,
+			changeApproach: 1,
+			stop: 1,
+			degraded: 1,
+		})
+		expect(stats.compaction).toEqual({ preserved: 1 })
+		expect(stats.errors).toBe(1)
+		expect(stats.jev.calls).toBe(3)
+
+		const text = formatDecisionStats(stats)
+		expect(text).toContain(
+			"JEV stats: 8 decisions (route 0, permission 0, outcome 0, switch 3, tool-review 4, compaction 1)",
+		)
+		expect(text).toContain("switches: continue 1, new 1, cancel 1, degraded 1")
+		expect(text).toContain("tool reviews: continue 1, retry 1, change-approach 1, stop 1, degraded 1")
+		expect(text).toContain("compaction: preserved 1")
 	})
 })

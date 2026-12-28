@@ -26,6 +26,8 @@ export interface JevState {
 	correctionsUsed: number
 	/** `${provider}:${id}` of the model the router last set, for manual-override detection. */
 	lastSetModelId?: string
+	/** Scrubbed excerpt of the accepted plan, kept for compaction checkpoints. */
+	planExcerpt?: string
 }
 
 const PHASES: readonly JevPhase[] = ["direct", "planning", "executing", "plan_only"]
@@ -67,6 +69,24 @@ export function consumeCorrection(state: JevState): JevState {
 	return { ...state, correctionsUsed: state.correctionsUsed + 1 }
 }
 
+const MAX_CONTINUED_PROMPT_CHARS = 4000
+const MAX_PLAN_EXCERPT_CHARS = 1200
+
+/** Keep the same task id, phase, plan and corrections budget when the user follows up. */
+export function continueTaskState(state: JevState, message: string): JevState {
+	const combined = `${state.originalPrompt}\nFollow-up: ${message}`
+	return {
+		...state,
+		originalPrompt: combined.length > MAX_CONTINUED_PROMPT_CHARS ? combined.slice(0, MAX_CONTINUED_PROMPT_CHARS) : combined,
+	}
+}
+
+/** Store a bounded plan excerpt for compaction checkpoints. */
+export function withPlanExcerpt(state: JevState, plan: string): JevState {
+	const excerpt = plan.trim().slice(0, MAX_PLAN_EXCERPT_CHARS)
+	return excerpt === "" ? state : { ...state, planExcerpt: excerpt }
+}
+
 export function correctionsRemaining(state: JevState, maxCorrections: number): number {
 	return Math.max(0, maxCorrections - state.correctionsUsed)
 }
@@ -100,6 +120,7 @@ export function restoreState(data: unknown): JevState | undefined {
 		return undefined
 	}
 	if (raw["lastSetModelId"] !== undefined && typeof raw["lastSetModelId"] !== "string") return undefined
+	if (raw["planExcerpt"] !== undefined && typeof raw["planExcerpt"] !== "string") return undefined
 	return {
 		schemaVersion: 1,
 		taskId: raw["taskId"],
@@ -108,5 +129,6 @@ export function restoreState(data: unknown): JevState | undefined {
 		tier: raw["tier"] as JevTier,
 		correctionsUsed: raw["correctionsUsed"],
 		...(raw["lastSetModelId"] !== undefined ? { lastSetModelId: raw["lastSetModelId"] as string } : {}),
+		...(raw["planExcerpt"] !== undefined ? { planExcerpt: raw["planExcerpt"] as string } : {}),
 	}
 }

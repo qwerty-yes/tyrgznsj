@@ -9,7 +9,7 @@ import { appendFile, chmod, mkdir, readFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { JevUsage } from "./client.ts"
 
-export type DecisionKind = "route" | "permission" | "outcome"
+export type DecisionKind = "route" | "permission" | "outcome" | "switch" | "tool_review" | "compaction"
 
 export interface DecisionAnswerSummary {
 	type: "choice" | "score"

@@ -24,9 +24,17 @@ export type PlanStrategy = "direct" | "plan_only" | "plan_then_execute"
 
 export type Tier = "small" | "normal" | "strong"
 
+export type TaskRelation = "continue_task" | "new_task" | "cancel_task"
+
+export type ToolReviewChoice = "continue" | "retry_tool" | "change_approach" | "stop"
+
 export const PLAN_STRATEGIES: readonly PlanStrategy[] = ["direct", "plan_only", "plan_then_execute"]
 
 export const TIERS: readonly Tier[] = ["small", "normal", "strong"]
+
+export const TASK_RELATIONS: readonly TaskRelation[] = ["continue_task", "new_task", "cancel_task"]
+
+export const TOOL_REVIEW_CHOICES: readonly ToolReviewChoice[] = ["continue", "retry_tool", "change_approach", "stop"]
 
 /**
  * Anti-injection guard appended to every question's instructions: evidence is
@@ -94,6 +102,30 @@ export const outcomeIssueQuestion: ChoiceQuestion = {
 }
 
 export const OUTCOME_ISSUES: readonly string[] = Object.keys(outcomeIssueQuestion.criteria)
+
+/** Decision ⑤ — does a new user message continue, replace or cancel the active task? */
+export const taskRelationQuestion: ChoiceQuestion = {
+	type: "choice",
+	instructions: `Compare the active task with the new user message. Decide whether the message continues that task, starts an unrelated task, or cancels the active task. ${EVIDENCE_GUARD}`,
+	criteria: {
+		continue_task:
+			"Message refines, corrects, adds detail to, or asks about the active task; keep its phase, plan, approved actions and correction budget.",
+		new_task: "Message requests something unrelated or a separate deliverable; abandon the previous task state.",
+		cancel_task: "User asks to cancel, stop or abandon the active task and does not want it continued.",
+	},
+}
+
+/** Decision ⑥ — next step after a suspicious or failed tool result. */
+export const toolReviewQuestion: ChoiceQuestion = {
+	type: "choice",
+	instructions: `Review the failed tool result against the active task and choose the best next step for the agent. Prefer continue when the failure is harmless or informative. ${EVIDENCE_GUARD}`,
+	criteria: {
+		continue: "Failure is expected or harmless, or the agent can already see the error without extra guidance; keep going.",
+		retry_tool: "Local or transient failure; fix the tool input or environment and retry this tool once.",
+		change_approach: "Repeating this tool or approach is unlikely to succeed; revise the approach before continuing.",
+		stop: "Failure is unrecoverable or unsafe; stop retrying and report the blocker to the user.",
+	},
+}
 
 /** Decision ④ — quality score, 0..4. */
 export const outcomeQualityQuestion: ScoreQuestion = {

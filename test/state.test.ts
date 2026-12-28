@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import {
 	consumeCorrection,
+	continueTaskState,
 	correctionsRemaining,
 	createTaskState,
 	escalateTier,
@@ -10,6 +11,7 @@ import {
 	toPlanOnlyPhase,
 	toPlanPhase,
 	withEscalatedTier,
+	withPlanExcerpt,
 	type JevState,
 } from "../src/state.ts"
 
@@ -84,8 +86,38 @@ describe("state machine", () => {
 		expect(next.taskId).toBe("t-1")
 	})
 
+	it("continueTaskState appends a follow-up and keeps identity, phase, budget and plan", () => {
+		const base: JevState = {
+			...toPlanPhase({ ...sampleState(), correctionsUsed: 1 }, "plan_then_execute"),
+			lastSetModelId: "mock:normal",
+			planExcerpt: "Plan: 1. do it",
+		}
+		const continued = continueTaskState(base, "also add tests")
+		expect(continued.taskId).toBe(base.taskId)
+		expect(continued.phase).toBe("planning")
+		expect(continued.tier).toBe(base.tier)
+		expect(continued.correctionsUsed).toBe(1)
+		expect(continued.lastSetModelId).toBe("mock:normal")
+		expect(continued.planExcerpt).toBe("Plan: 1. do it")
+		expect(continued.originalPrompt).toBe("fix the login bug\nFollow-up: also add tests")
+
+		const long = continueTaskState(base, "y".repeat(5000))
+		expect(long.originalPrompt.length).toBe(4000)
+	})
+
+	it("withPlanExcerpt trims, bounds and ignores empty plans", () => {
+		const base = sampleState()
+		expect(withPlanExcerpt(base, "   ")).toBe(base)
+		expect(withPlanExcerpt(base, "  Plan: 1. step  ").planExcerpt).toBe("Plan: 1. step")
+		const long = withPlanExcerpt(base, "p".repeat(2000))
+		expect(long.planExcerpt?.length).toBe(1200)
+	})
+
 	it("restores valid persisted state", () => {
-		const state = toPlanPhase({ ...sampleState(), correctionsUsed: 1 }, "plan_then_execute")
+		const state = {
+			...toPlanPhase({ ...sampleState(), correctionsUsed: 1 }, "plan_then_execute"),
+			planExcerpt: "Plan: 1. do it",
+		}
 		const restored = restoreState(JSON.parse(JSON.stringify(state)))
 		expect(restored).toEqual(state)
 	})
@@ -99,5 +131,6 @@ describe("state machine", () => {
 		expect(restoreState({ ...sampleState(), correctionsUsed: -1 })).toBeUndefined()
 		expect(restoreState({ ...sampleState(), correctionsUsed: 1.5 })).toBeUndefined()
 		expect(restoreState({ ...sampleState(), lastSetModelId: 42 })).toBeUndefined()
+		expect(restoreState({ ...sampleState(), planExcerpt: 42 })).toBeUndefined()
 	})
 })

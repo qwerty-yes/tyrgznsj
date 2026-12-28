@@ -27,6 +27,21 @@
   `OPENCODE_JEV_CORRECTION_MAX_TIER` and toggleable with
   `OPENCODE_JEV_CORRECTION_ESCALATION`; manual override, catalogue and auth
   guards still apply.
+- Three additional decision points:
+  - Task switch (`chat.message` while a task is active): `continue_task` keeps
+    the task id, phase, plan excerpt, approved actions and correction budget
+    (and restores the routed model); `cancel_task` clears the task;
+    `new_task` or any degradation falls back to normal routing.
+  - Tool result review (`tool.execute.after`): deterministic prefilter for
+    failed/suspicious results, sensitive outputs skipped, at most 4 JEV
+    requests per user turn, non-`continue` guidance appended to the tool
+    output in the same run.
+  - Compaction checkpoint (`experimental.session.compacting`): appends a
+    `[JEV CHECKPOINT]` block (task facts, original request, accepted plan
+    excerpt, approved actions, phase constraints) so governance facts survive
+    compaction; logged as `compaction`.
+- `/jev stats` now classifies `switch`, `tool_review` and `compaction`
+  decisions (including degradations) alongside the original three kinds.
 - Per-session JSONL decision logs with redaction and restricted permissions.
 - Subagent sessions (with `parentID`) are not governed.
 - Unit tests for the pure decision modules, V1 plugin wiring tests, and a
