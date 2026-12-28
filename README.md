@@ -4,9 +4,9 @@
 
 **A second pair of eyes for every OpenCode run.**
 
-Sentinel hooks into [OpenCode](https://opencode.ai) and sets up four JEV-backed checkpoints around the agent loop: pick the opening move, choose a reasoning-effort tier, clear or hold a tool call, and decide whether work is really done. Every verdict carries a confidence score — act when it is high, fall back when it is not, and hand the decision back to you when it matters.
+Sentinel hooks into [OpenCode](https://opencode.ai) and sets up four JEV-backed checkpoints around the agent loop: decide how a task should start, tune the current model's reasoning effort, clear or hold a tool call, and decide whether work is really done. Every verdict carries a confidence score — act when it is high, fall back when it is not, and hand the decision back to you when it matters.
 
-`Planning strategy` · `Model routing` · `Tool permission` · `Outcome validation`
+`Planning strategy` · `Reasoning effort` · `Tool permission` · `Outcome validation`
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![OpenCode 1.19.x](https://img.shields.io/badge/OpenCode-1.19.x-6f42c1)
@@ -19,14 +19,24 @@ Rules hold the hard lines. JEV handles the in-between calls. You get the uncerta
 
 </div>
 
+---
+
+## Overview
+
+| Layer | Owner | Responsibility |
+|---|---|---|
+| Hard lines | plugin rules (deterministic) | read-only phase gate, dangerous-command hard deny, built-in read allow |
+| In-between | JEV Decisions API | planning strategy, reasoning effort, permission verdicts, outcome checks |
+| Uncertain / risky | you | low-confidence fallbacks and `ask` verdicts via OpenCode's native prompt |
+
 ## Decision points
 
-| Decision | OpenCode V1 hook | Output |
-|---|---|---|
-| Planning strategy | `chat.message` | `direct` / `plan_only` / `plan_then_execute` |
-| Model tier (reasoning effort) | `chat.message` → `chat.params` | `small` / `normal` / `strong`, mapped to the current model's reasoning effort (defaults `low` / `high` / `max`) |
-| Permission | `tool.execute.before` (+ `permission.ask` when the host fires it) | allow / ask / deny |
-| Outcome | `event: session.idle` | `finish` / `retry` / `replan` |
+| # | Decision | OpenCode V1 hook | Output | What happens |
+|---|---|---|---|---|
+| 1 | Planning strategy | `chat.message` | `direct` / `plan_only` / `plan_then_execute` | Read-only planning for risky work, automatic execution once the plan is accepted |
+| 2 | Model tier (reasoning effort) | `chat.message` → `chat.params` | `small` / `normal` / `strong` | Maps to the current model's reasoning effort (`low` / `high` / `max` by default); the model never changes |
+| 3 | Permission | `tool.execute.before` (+ `permission.ask` when the host fires it) | allow / ask / deny | Phase gate → deterministic rules → JEV → OpenCode's own prompt for `ask` |
+| 4 | Outcome | `event: session.idle` | `finish` / `retry` / `replan` | Validates the plan or final delivery; bounded corrections, with reasoning effort stepped up |
 
 `plan_strategy` and `tier` share one JEV request. A `plan_then_execute` task starts in a read-only planning phase and spends one additional outcome request to validate the plan; once accepted it moves to execution automatically with an injected execution instruction (no user confirmation). Automatic plan self-healing and execution corrections share a hard budget of **2**.
 
@@ -89,7 +99,7 @@ export OPENCODE_JEV_MODEL="decision-model"
 
 The plugin never switches models: a tier only changes the reasoning effort of the current model for that turn (DeepSeek models expose `low` / `high` / `max`). `chat.message` records the task's `variant`, and `chat.params` merges that variant's option fragment (e.g. `{ reasoningEffort: "max" }`) into the actual model request. If the model catalogue omits `variants`, `chat.params` falls back to `reasoningEffort`; if the catalogue lists `variants` without the target variant, the current reasoning effort is kept and a one-time warning is logged. Environment variables are read when the plugin loads — restart OpenCode after changing them.
 
-**5. Run OpenCode** and submit a task. Use `/jev` to inspect the current task, `/jev stats` to summarize this session's decisions (routes, permissions, outcomes, JEV calls/latency/tokens), `/jev off` / `/jev on` to toggle OpenCode Sentinel for the session, and `/jev demo on` / `/jev demo off` (or a bare `/jev demo` to toggle) to enable demo mode: when a task settles, a `[jev demo]` block is appended after the normal answer listing the decision points it triggered, their confidence and what each one did (route, tier, permission, outcome and correction escalation). The command is registered through the plugin's `config` hook; if your build does not list it, add it manually:
+**4. Run OpenCode** and submit a task. Use `/jev` to inspect the current task, `/jev stats` to summarize this session's decisions (routes, permissions, outcomes, JEV calls/latency/tokens), `/jev off` / `/jev on` to toggle OpenCode Sentinel for the session, and `/jev demo on` / `/jev demo off` (or a bare `/jev demo` to toggle) to enable demo mode: when a task settles, a `[jev demo]` block is appended after the normal answer listing the decision points it triggered, their confidence and what each one did (route, tier, permission, outcome and correction escalation). The command is registered through the plugin's `config` hook; if your build does not list it, add it manually:
 
 ```jsonc
 {

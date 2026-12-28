@@ -4,9 +4,9 @@
 
 **让 OpenCode 的每一步都有据可依。**
 
-Sentinel 是挂在 [OpenCode](https://opencode.ai) 上的 JEV 治理插件：从任务开头到收尾设四道关卡，分别决定怎么开工、派哪档思考强度、工具调用是否放行、交付是否过关。每个判断都带置信度——有把握就执行，没把握就降级，拿不准的事交还给你。
+Sentinel 是挂在 [OpenCode](https://opencode.ai) 上的 JEV 治理插件：从任务开头到收尾设四道关卡，分别决定怎么开工、给多少思考强度、工具调用是否放行、交付是否过关。每个判断都带置信度——有把握就执行，没把握就降级，拿不准的事交还给你。
 
-`规划策略` · `模型路由` · `工具权限` · `结果校验`
+`规划策略` · `思考强度` · `工具权限` · `结果校验`
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![OpenCode 1.19.x](https://img.shields.io/badge/OpenCode-1.19.x-6f42c1)
@@ -19,14 +19,24 @@ Sentinel 是挂在 [OpenCode](https://opencode.ai) 上的 JEV 治理插件：从
 
 </div>
 
+---
+
+## 概览
+
+| 层级 | 负责方 | 职责 |
+|---|---|---|
+| 硬规则 | 插件本地确定性规则 | 只读阶段门、危险命令硬拒绝、内置读工具放行 |
+| 中间地带 | JEV Decisions API | 规划策略、思考强度、权限裁决、结果校验 |
+| 不确定 / 高风险 | 你 | 低置信度降级与 `ask` 裁决，交给 OpenCode 原生权限提示 |
+
 ## 决策点
 
-| 决策 | OpenCode V1 钩子 | 输出 |
-|---|---|---|
-| 规划策略 | `chat.message` | `direct` / `plan_only` / `plan_then_execute` |
-| 模型档位（思考强度） | `chat.message` → `chat.params` | `small` / `normal` / `strong`，映射到当前模型的思考强度（默认 `low` / `high` / `max`） |
-| 工具权限 | `tool.execute.before`（宿主触发时还有 `permission.ask`） | 放行 / 询问 / 拒绝 |
-| 结果校验 | `event: session.idle` | `finish` / `retry` / `replan` |
+| # | 决策 | OpenCode V1 钩子 | 输出 | 作用 |
+|---|---|---|---|---|
+| 1 | 规划策略 | `chat.message` | `direct` / `plan_only` / `plan_then_execute` | 复杂任务先只读规划，计划通过后自动进入执行 |
+| 2 | 模型档位（思考强度） | `chat.message` → `chat.params` | `small` / `normal` / `strong` | 映射到当前模型的思考强度（默认 `low` / `high` / `max`），不切换模型 |
+| 3 | 工具权限 | `tool.execute.before`（宿主触发时还有 `permission.ask`） | 放行 / 询问 / 拒绝 | 阶段门 → 确定性规则 → JEV → `ask` 交给 OpenCode 权限提示 |
+| 4 | 结果校验 | `event: session.idle` | `finish` / `retry` / `replan` | 校验计划或最终交付；有界纠正并自动升档思考强度 |
 
 `plan_strategy` 与 `tier` 共用一个 JEV 请求。`plan_then_execute` 任务会先进入只读规划阶段，多花一次结果请求校验计划；计划通过后自动进入执行阶段并注入执行指令，无需手动确认。自动规划自愈与执行纠正共享硬上限 **2 次**。
 
