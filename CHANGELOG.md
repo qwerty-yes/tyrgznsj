@@ -11,6 +11,13 @@
   `OPENCODE_JEV_MODEL_*` and the model-switch guards are removed. If the
   current model's catalogue lists `variants` without the target one, the current
   reasoning effort is kept and a warning is logged.
+- Replaced `plan_then_execute` with `plan_ask_execute`: after an accepted plan
+  the task enters `awaiting_plan_decision` and the plugin posts a `[jev plan]`
+  question (`1` execute / `2` replan / `3` stop without executing, with
+  Chinese/English keywords). The next user reply executes the plan, clears the
+  excerpt and re-enters read-only planning, or clears the task without
+  executing; the plan's variant is preserved. `OPENCODE_JEV_PLAN_AUTO_EXECUTE` is
+  removed.
 
 ## 0.2.0
 

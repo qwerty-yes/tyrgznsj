@@ -43,7 +43,9 @@ export function buildCompactionCheckpoint(input: CompactionCheckpointInput): str
 	lines.push(
 		state.phase === "planning" || state.phase === "plan_only"
 			? "constraints: read-only planning phase is still active - no edits/writes, shell only read-only allowlist."
-			: "constraints: task is still active - do not mark it complete until the requested deliverable is verified.",
+			: state.phase === "awaiting_plan_decision"
+				? "constraints: plan delivered - waiting for the user to choose execute, replan, or stop; do not execute until the user answers."
+				: "constraints: task is still active - do not mark it complete until the requested deliverable is verified.",
 	)
 	lines.push("Keep these governance facts in the compacted context so the task, plan and correction budget survive compaction.")
 	return lines.join("\n")

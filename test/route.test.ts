@@ -7,9 +7,14 @@ import {
 	decideRoute,
 	executionInstruction,
 	hasPlanEvidence,
+	parsePlanDecision,
+	planDecisionPrompt,
 	planInstruction,
 	planNudgeMessage,
 	planPhaseTools,
+	planRevisionInstruction,
+	planStopInstruction,
+	type PlanDecisionChoice,
 } from "../src/route.ts"
 import { planStrategyQuestion, tierQuestion } from "../src/questions.ts"
 
@@ -24,7 +29,6 @@ const CONFIG: JevConfig = {
 	outcomeConfidence: 0.8,
 	maxCorrections: 2,
 	outcomeGitDiff: true,
-	planAutoExecute: true,
 	correctionEscalation: true,
 	correctionMaxTier: "strong",
 	logDir: "/tmp/.opencode-jev",
@@ -37,7 +41,7 @@ function routeResponse(plan: string, planConf: number, tier: string, tierConf: n
 				type: "choice",
 				choice: plan,
 				confidence: planConf,
-				probabilities: { direct: 0, plan_only: 0, plan_then_execute: 1 },
+				probabilities: { direct: 0, plan_only: 0, plan_ask_execute: 1 },
 			},
 			tier: { type: "choice", choice: tier, confidence: tierConf, probabilities: { small: 0, normal: 0, strong: 1 } },
 		},
@@ -53,10 +57,10 @@ describe("decideRoute", () => {
 			expect(Object.keys(request.questions)).toEqual(["plan_strategy", "tier"])
 			expect(request.questions["plan_strategy"]).toBe(planStrategyQuestion)
 			expect(request.questions["tier"]).toBe(tierQuestion)
-			return routeResponse("plan_then_execute", 0.95, "strong", 0.9)
+			return routeResponse("plan_ask_execute", 0.95, "strong", 0.9)
 		})
 		const decision = await decideRoute(decide, CONFIG, "refactor the auth module", "normal")
-		expect(decision).toMatchObject({ planStrategy: "plan_then_execute", tier: "strong", switchTier: true })
+		expect(decision).toMatchObject({ planStrategy: "plan_ask_execute", tier: "strong", switchTier: true })
 		expect(decision.degradations).toEqual([])
 		expect(decision.latencyMs).toBe(12)
 		expect(decision.usage).toEqual({ cost: 0.00001, input_tokens: 100, output_tokens: 20 })
@@ -64,7 +68,7 @@ describe("decideRoute", () => {
 
 	it("degrades to direct when plan confidence is below the threshold", async () => {
 		const decision = await decideRoute(
-			vi.fn(async () => routeResponse("plan_then_execute", 0.6, "strong", 0.9)),
+			vi.fn(async () => routeResponse("plan_ask_execute", 0.6, "strong", 0.9)),
 			CONFIG,
 			"task",
 			"normal",
@@ -153,12 +157,70 @@ describe("plan phase tools and instructions", () => {
 		).toEqual(["read", "shell", "grep", "glob", "ls"])
 	})
 
-	it("plan instructions state the read-only restrictions", () => {
+	it("plan instructions state the read-only restrictions and the ask-before-execute flow", () => {
 		expect(planInstruction("plan_only")).toContain("Do NOT implement")
-		expect(planInstruction("plan_then_execute")).toContain("numbered implementation plan")
+		const ask = planInstruction("plan_ask_execute")
+		expect(ask).toContain("numbered implementation plan")
+		expect(ask).toContain("user will be asked whether to execute it, revise it, or stop")
+		expect(ask).not.toContain("continues automatically")
+		expect(executionInstruction()).toContain("user approved the plan")
 		expect(executionInstruction()).toContain("full tool set is restored")
 	})
 
+	it("plan decision prompt lists execute / replan / stop choices", () => {
+		const prompt = planDecisionPrompt()
+		expect(prompt).toContain("[jev plan]")
+		expect(prompt).toContain("1. 执行计划")
+		expect(prompt).toContain("2. 重新规划")
+		expect(prompt).toContain("3. 结束，不执行")
+	})
+
+	it("revision and stop instructions frame the user choice", () => {
+		expect(planRevisionInstruction()).toContain("[JEV PLAN REVISION]")
+		expect(planRevisionInstruction()).toContain("Still read-only")
+		expect(planStopInstruction()).toContain("[JEV PLAN STOPPED]")
+		expect(planStopInstruction()).toContain("Do not call any tools")
+	})
+})
+
+describe("parsePlanDecision", () => {
+	const cases: Array<[string, PlanDecisionChoice | undefined]> = [
+		["1", "execute"],
+		["1.", "execute"],
+		["1. 执行计划", "execute"],
+		["execute", "execute"],
+		["yes", "execute"],
+		["执行", "execute"],
+		["执行计划", "execute"],
+		["开始吧", "execute"],
+		["好的", "execute"],
+		["好的，执行", "execute"],
+		["请执行", "execute"],
+		["ok", "execute"],
+		["2", "replan"],
+		["2. 简化步骤", "replan"],
+		["replan", "replan"],
+		["重新规划", "replan"],
+		["重新规划：改用纯 CSS", "replan"],
+		["调整计划", "replan"],
+		["好的，重新规划", "replan"],
+		["3", "stop"],
+		["3. 结束", "stop"],
+		["stop", "stop"],
+		["结束", "stop"],
+		["结束，不执行", "stop"],
+		["不执行", "stop"],
+		["取消", "stop"],
+		["no", "stop"],
+		["好的，结束", "stop"],
+		["帮我看看 README", undefined],
+		["hello", undefined],
+		["30", undefined],
+		["", undefined],
+	]
+	it.each(cases)("parses %j as %j", (text, expected) => {
+		expect(parsePlanDecision(text)).toBe(expected)
+	})
 })
 
 describe("planning self-healing helpers", () => {

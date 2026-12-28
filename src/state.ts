@@ -4,7 +4,8 @@
  * One task spans one or more OpenCode model runs:
  *
  *   prompt admitted ── route ──▶ direct | plan_only | planning
- *   planning idle ── JEV outcome ──▶ revise | executing | finish
+ *   planning idle ── JEV outcome ──▶ revise | awaiting_plan_decision | finish
+ *   awaiting_plan_decision ── user choice ──▶ executing | planning | stopped
  *   direct/executing/plan_only idle ── JEV outcome ──▶ finish | retry | replan
  *
  * State is kept in memory per session for the plugin process lifetime.
@@ -12,7 +13,7 @@
 
 import type { Tier } from "./questions.ts"
 
-export type JevPhase = "direct" | "planning" | "executing" | "plan_only"
+export type JevPhase = "direct" | "planning" | "executing" | "plan_only" | "awaiting_plan_decision"
 
 /** Canonical tier union lives in questions.ts; re-exported for state consumers. */
 export type JevTier = Tier
@@ -30,7 +31,7 @@ export interface JevState {
 	planExcerpt?: string
 }
 
-const PHASES: readonly JevPhase[] = ["direct", "planning", "executing", "plan_only"]
+const PHASES: readonly JevPhase[] = ["direct", "planning", "executing", "plan_only", "awaiting_plan_decision"]
 const TIERS: readonly JevTier[] = ["small", "normal", "strong"]
 
 export function newTaskId(): string {
@@ -51,13 +52,25 @@ export function createTaskState(originalPrompt: string, tier: JevTier, variant?:
 }
 
 /** Enter a read-only plan phase. */
-export function toPlanPhase(state: JevState, strategy: "plan_only" | "plan_then_execute"): JevState {
+export function toPlanPhase(state: JevState, strategy: "plan_only" | "plan_ask_execute"): JevState {
 	return { ...state, phase: strategy === "plan_only" ? "plan_only" : "planning" }
 }
 
-/** Accepted planning → executing transition. */
+/** Accepted plan delivered; the task now waits for the user's execute/replan/stop choice. */
+export function toAwaitingPlanDecisionPhase(state: JevState): JevState {
+	return { ...state, phase: "awaiting_plan_decision" }
+}
+
+/** User approved the plan → executing transition. */
 export function toExecutingPhase(state: JevState): JevState {
 	return { ...state, phase: "executing" }
+}
+
+/** Drop a stale plan excerpt when the user requests a fresh plan. */
+export function withoutPlanExcerpt(state: JevState): JevState {
+	const next = { ...state }
+	delete next.planExcerpt
+	return next
 }
 
 /** Degrade to plan_only (used when auto-execution is unavailable). */

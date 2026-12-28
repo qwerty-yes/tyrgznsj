@@ -30,7 +30,6 @@ export interface JevConfig {
 	/** Hard-capped at MAX_CORRECTIONS_HARD_CAP. */
 	maxCorrections: number
 	outcomeGitDiff: boolean
-	planAutoExecute: boolean
 	/** Escalate the model tier on outcome-driven retry/replan corrections. */
 	correctionEscalation: boolean
 	/** Highest tier an escalation step may reach. */
@@ -189,7 +188,6 @@ export function loadConfig(options: LoadConfigOptions): ConfigResult {
 			outcomeConfidence,
 			maxCorrections,
 			outcomeGitDiff: parseBoolean(env[`${ENV_PREFIX}OUTCOME_GIT_DIFF`], false),
-			planAutoExecute: parseBoolean(env[`${ENV_PREFIX}PLAN_AUTO_EXECUTE`], true),
 			correctionEscalation: parseBoolean(env[`${ENV_PREFIX}CORRECTION_ESCALATION`], true),
 			correctionMaxTier,
 			logDir: defaultLogDir(env, options.platform, options.homeDir),

@@ -67,7 +67,7 @@ function routeAnswers(plan: string, tier: string, confidence = 0.95): unknown {
 				type: "choice",
 				choice: plan,
 				confidence,
-				probabilities: { direct: 0, plan_only: 0, plan_then_execute: 0, [plan]: 1 },
+				probabilities: { direct: 0, plan_only: 0, plan_ask_execute: 0, [plan]: 1 },
 			},
 			tier: {
 				type: "choice",
@@ -203,7 +203,7 @@ describe("OpenCode V1 plugin wiring", () => {
 
 	it("routes to the strong tier, raises reasoning effort, and enters the read-only plan phase", async () => {
 		enableJev()
-		stubFetch([routeAnswers("plan_then_execute", "strong")])
+		stubFetch([routeAnswers("plan_ask_execute", "strong")])
 		const { hooks } = await setup({
 			providerList: {
 				all: [
@@ -292,7 +292,7 @@ describe("OpenCode V1 plugin wiring", () => {
 
 	it("hard-blocks mutating tools and unsafe shell in the plan phase", async () => {
 		enableJev()
-		stubFetch([routeAnswers("plan_then_execute", "normal")])
+		stubFetch([routeAnswers("plan_ask_execute", "normal")])
 		const { hooks } = await setup({
 			providerList: { all: [{ id: "mock", models: { normal: { id: "normal" } } }], connected: ["mock"] },
 		})
@@ -487,7 +487,7 @@ describe("OpenCode V1 plugin wiring", () => {
 
 	it("notifies and does not execute when the plan is not accepted", async () => {
 		enableJev()
-		stubFetch([routeAnswers("plan_then_execute", "normal"), outcomeAnswers("finish", "none", 3, 0.4)])
+		stubFetch([routeAnswers("plan_ask_execute", "normal"), outcomeAnswers("finish", "none", 3, 0.4)])
 		const messages = [
 			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "build it" }] },
 			{ info: { role: "assistant", time: { created: 2 } }, parts: [{ type: "text", text: "Plan: 1. do it" }] },
@@ -509,7 +509,7 @@ describe("OpenCode V1 plugin wiring", () => {
 	it("nudges a planning run without a plan back onto the plan instruction", async () => {
 		enableJev()
 		stubFetch([
-			routeAnswers("plan_then_execute", "normal"),
+			routeAnswers("plan_ask_execute", "normal"),
 			outcomeAnswers("finish", "none", 4),
 			outcomeAnswers("finish", "none", 4),
 		])
@@ -525,6 +525,7 @@ describe("OpenCode V1 plugin wiring", () => {
 		// Simulate the host running a model turn for each injected prompt.
 		client.session.prompt = vi.fn(async (call: { path: { id: string }; body: any }) => {
 			client.promptCalls.push(call)
+			if (call.body.noReply === true) return ok({})
 			const text: string = call.body.parts[0].text
 			clock += 1
 			messages.push({ info: { role: "user", time: { created: clock } }, parts: [{ type: "text", text }] })
@@ -533,12 +534,6 @@ describe("OpenCode V1 plugin wiring", () => {
 				messages.push({
 					info: { role: "assistant", time: { created: clock } },
 					parts: [{ type: "text", text: "Plan:\n1. create hello.py\n2. run it" }],
-				})
-			} else if (text.includes("[JEV EXECUTION PHASE]")) {
-				clock += 1
-				messages.push({
-					info: { role: "assistant", time: { created: clock } },
-					parts: [{ type: "text", text: "done" }],
 				})
 			}
 			return ok({})
@@ -553,22 +548,23 @@ describe("OpenCode V1 plugin wiring", () => {
 		expect(client.promptCalls).toHaveLength(2)
 		expect(client.promptCalls[0]?.body.parts[0].text).toContain("[jev correction 1/2")
 		expect(client.promptCalls[0]?.body.parts[0].text).toContain("planning-phase guard")
-		expect(client.promptCalls[1]?.body.parts[0].text).toContain("[JEV EXECUTION PHASE]")
+		expect(client.promptCalls[1]?.body.noReply).toBe(true)
+		expect(client.promptCalls[1]?.body.parts[0].text).toContain("[jev plan]")
 
 		// Self-healing corrections are visible in the decision log and stats.
 		const stats = { parts: [] as any[] }
 		await vi.waitFor(async () => {
 			await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "stats" }, stats)
-			expect(stats.parts[0]?.text).toContain("JEV stats: 4 decisions")
+			expect(stats.parts[0]?.text).toContain("JEV stats: 3 decisions")
 		})
-		expect(stats.parts[0].text).toContain("outcomes: finish 2, low-confidence 0, corrections 1")
-		expect(stats.parts[0].text).toContain("by phase: planning 2, executing 1")
+		expect(stats.parts[0].text).toContain("outcomes: finish 1, low-confidence 0, corrections 1")
+		expect(stats.parts[0].text).toContain("by phase: planning 2, executing 0")
 	})
 
 	it("stops with a notice when the plan-missing nudges exhaust the budget", async () => {
 		enableJev()
 		process.env["OPENCODE_JEV_MAX_CORRECTIONS"] = "2"
-		stubFetch([routeAnswers("plan_then_execute", "normal")])
+		stubFetch([routeAnswers("plan_ask_execute", "normal")])
 		const messages: Array<{ info: any; parts: any[] }> = [
 			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "build it" }] },
 			{ info: { role: "assistant", time: { created: 2 } }, parts: [{ type: "text", text: "无法完成：只读阶段" }] },
@@ -617,10 +613,36 @@ describe("OpenCode V1 plugin wiring", () => {
 		expect(stats.parts[0].text).toContain("by phase: planning 3, executing 0")
 	})
 
-	it("goes straight to the outcome judge when a plan is delivered", async () => {
+	it("asks the user after a plan is delivered instead of executing automatically", async () => {
+		enableJev()
+		stubFetch([routeAnswers("plan_ask_execute", "normal"), outcomeAnswers("finish", "none", 4)])
+		const messages = [
+			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "build it" }] },
+			{ info: { role: "assistant", time: { created: 2 } }, parts: [{ type: "text", text: "Plan:\n1. create file" }] },
+		]
+		const { hooks, client } = await setup({ messages })
+
+		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("build it"))
+		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+
+		expect(client.promptCalls).toHaveLength(1)
+		const ask = client.promptCalls[0]!
+		expect(ask.body.noReply).toBe(true)
+		expect(ask.body.parts[0].text).toContain("[jev plan]")
+		expect(ask.body.parts[0].text).toContain("1. 执行计划")
+		expect(ask.body.parts[0].text).toContain("2. 重新规划")
+		expect(ask.body.parts[0].text).toContain("3. 结束，不执行")
+		expect(ask.body.parts[0].text).not.toContain("[JEV EXECUTION PHASE]")
+
+		const status = { parts: [] as any[] }
+		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "" }, status)
+		expect(status.parts[0].text).toContain("phase awaiting_plan_decision")
+	})
+
+	it("executes the plan only after the user replies execute", async () => {
 		enableJev()
 		stubFetch([
-			routeAnswers("plan_then_execute", "normal"),
+			routeAnswers("plan_ask_execute", "normal"),
 			outcomeAnswers("finish", "none", 4),
 			outcomeAnswers("finish", "none", 4),
 		])
@@ -633,9 +655,84 @@ describe("OpenCode V1 plugin wiring", () => {
 		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("build it"))
 		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
 
+		const reply = userMessage("执行")
+		await hooks["chat.message"]({ sessionID: "s1" }, reply)
+		expect(reply.message.system).toContain("[JEV EXECUTION PHASE]")
+		expect(reply.message.system).not.toContain("READ-ONLY")
+
+		messages.push(
+			{ info: { role: "user", time: { created: 3 } }, parts: [{ type: "text", text: "执行" }] },
+			{ info: { role: "assistant", time: { created: 4 } }, parts: [{ type: "text", text: "done" }] },
+		)
+		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+
 		expect(client.promptCalls).toHaveLength(1)
-		expect(client.promptCalls[0]?.body.parts[0].text).toContain("[JEV EXECUTION PHASE]")
-		expect(client.promptCalls[0]?.body.parts[0].text).not.toContain("planning-phase guard")
+		const stats = { parts: [] as any[] }
+		await vi.waitFor(async () => {
+			await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "stats" }, stats)
+			expect(stats.parts[0]?.text).toContain("JEV stats: 3 decisions")
+		})
+		expect(stats.parts[0].text).toContain("outcomes: finish 2, low-confidence 0, corrections 0")
+		expect(stats.parts[0].text).toContain("by phase: planning 1, executing 1")
+	})
+
+	it("re-enters read-only planning when the user replies replan", async () => {
+		enableJev()
+		stubFetch([
+			routeAnswers("plan_ask_execute", "normal"),
+			outcomeAnswers("finish", "none", 4),
+			outcomeAnswers("finish", "none", 4),
+		])
+		const messages = [
+			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "build it" }] },
+			{ info: { role: "assistant", time: { created: 2 } }, parts: [{ type: "text", text: "Plan:\n1. create file" }] },
+		]
+		const { hooks, client } = await setup({ messages })
+
+		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("build it"))
+		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+
+		const reply = userMessage("重新规划：改用更简单的方案")
+		await hooks["chat.message"]({ sessionID: "s1" }, reply)
+		expect(reply.message.system).toContain("READ-ONLY")
+		expect(reply.message.system).toContain("[JEV PLAN REVISION]")
+
+		const status = { parts: [] as any[] }
+		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "" }, status)
+		expect(status.parts[0].text).toContain("phase planning")
+
+		messages.push(
+			{ info: { role: "user", time: { created: 3 } }, parts: [{ type: "text", text: "重新规划：改用更简单的方案" }] },
+			{ info: { role: "assistant", time: { created: 4 } }, parts: [{ type: "text", text: "Plan:\n1. simpler step" }] },
+		)
+		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+
+		expect(client.promptCalls).toHaveLength(2)
+		expect(client.promptCalls[1]?.body.noReply).toBe(true)
+		expect(client.promptCalls[1]?.body.parts[0].text).toContain("[jev plan]")
+	})
+
+	it("stops without executing when the user replies stop", async () => {
+		enableJev()
+		stubFetch([routeAnswers("plan_ask_execute", "normal"), outcomeAnswers("finish", "none", 4)])
+		const messages = [
+			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "build it" }] },
+			{ info: { role: "assistant", time: { created: 2 } }, parts: [{ type: "text", text: "Plan:\n1. create file" }] },
+		]
+		const { hooks, client } = await setup({ messages })
+
+		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("build it"))
+		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+
+		const reply = userMessage("结束，不执行")
+		await hooks["chat.message"]({ sessionID: "s1" }, reply)
+		expect(reply.message.system).toContain("[JEV PLAN STOPPED]")
+		expect(reply.message.system).not.toContain("READ-ONLY")
+
+		const status = { parts: [] as any[] }
+		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "" }, status)
+		expect(status.parts[0].text).toContain("idle")
+		expect(client.promptCalls).toHaveLength(1)
 	})
 
 	it("does not nudge plan_only runs without plan evidence", async () => {
@@ -845,7 +942,7 @@ describe("OpenCode V1 plugin wiring", () => {
 
 	it("appends a governance checkpoint when the session is compacted", async () => {
 		enableJev()
-		stubFetch([routeAnswers("plan_then_execute", "normal")])
+		stubFetch([routeAnswers("plan_ask_execute", "normal")])
 		const { hooks } = await setup()
 
 		const unused = { context: [] as string[] }
@@ -877,11 +974,7 @@ describe("OpenCode V1 plugin wiring", () => {
 
 	it("keeps the accepted plan excerpt in the checkpoint while executing", async () => {
 		enableJev()
-		stubFetch([
-			routeAnswers("plan_then_execute", "normal"),
-			outcomeAnswers("finish", "none", 4),
-			outcomeAnswers("finish", "none", 4),
-		])
+		stubFetch([routeAnswers("plan_ask_execute", "normal"), outcomeAnswers("finish", "none", 4)])
 		const messages = [
 			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "build it" }] },
 			{
@@ -889,24 +982,22 @@ describe("OpenCode V1 plugin wiring", () => {
 				parts: [{ type: "text", text: "Plan:\n1. create hello.py\n2. run it" }],
 			},
 		]
-		const { hooks, client } = await setup({ messages })
-		const checkpoints: string[][] = []
-		client.session.prompt = vi.fn(async (call: { path: { id: string }; body: any }) => {
-			client.promptCalls.push(call)
-			if (call.body.parts[0].text.includes("[JEV EXECUTION PHASE]")) {
-				const out = { context: [] as string[] }
-				await hooks["experimental.session.compacting"]({ sessionID: "s1" }, out)
-				checkpoints.push(out.context)
-			}
-			return ok({})
-		})
+		const { hooks } = await setup({ messages })
 
 		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("build it"))
 		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
 
-		expect(checkpoints).toHaveLength(1)
-		expect(checkpoints[0]?.[0]).toContain("phase: executing")
-		expect(checkpoints[0]?.[0]).toContain("plan_to_preserve: Plan:\n1. create hello.py\n2. run it")
+		const awaiting = { context: [] as string[] }
+		await hooks["experimental.session.compacting"]({ sessionID: "s1" }, awaiting)
+		expect(awaiting.context[0]).toContain("phase: awaiting_plan_decision")
+		expect(awaiting.context[0]).toContain("waiting for the user to choose execute, replan, or stop")
+
+		const reply = userMessage("执行")
+		await hooks["chat.message"]({ sessionID: "s1" }, reply)
+		const out = { context: [] as string[] }
+		await hooks["experimental.session.compacting"]({ sessionID: "s1" }, out)
+		expect(out.context[0]).toContain("phase: executing")
+		expect(out.context[0]).toContain("plan_to_preserve: Plan:\n1. create hello.py\n2. run it")
 	})
 
 	it("appends a demo summary of triggered decision points when demo mode is on", async () => {

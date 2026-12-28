@@ -6,11 +6,13 @@ import {
 	escalateTier,
 	newTaskId,
 	restoreState,
+	toAwaitingPlanDecisionPhase,
 	toExecutingPhase,
 	toPlanOnlyPhase,
 	toPlanPhase,
 	withEscalatedTier,
 	withPlanExcerpt,
+	withoutPlanExcerpt,
 	type JevState,
 } from "../src/state.ts"
 
@@ -42,19 +44,28 @@ describe("state machine", () => {
 
 	it("transitions direct → planning/plan_only", () => {
 		const base = sampleState()
-		expect(toPlanPhase(base, "plan_then_execute").phase).toBe("planning")
+		expect(toPlanPhase(base, "plan_ask_execute").phase).toBe("planning")
 		expect(toPlanPhase(base, "plan_only").phase).toBe("plan_only")
 	})
 
-	it("transitions planning → executing and preserves task identity", () => {
-		const planning = toPlanPhase(sampleState(), "plan_then_execute")
-		const executing = toExecutingPhase(planning)
+	it("transitions planning → awaiting decision → executing and preserves task identity", () => {
+		const planning = toPlanPhase(sampleState(), "plan_ask_execute")
+		const awaiting = toAwaitingPlanDecisionPhase(planning)
+		expect(awaiting.phase).toBe("awaiting_plan_decision")
+		expect(awaiting.taskId).toBe(planning.taskId)
+		const executing = toExecutingPhase(awaiting)
 		expect(executing.phase).toBe("executing")
 		expect(executing.taskId).toBe(planning.taskId)
 	})
 
+	it("withoutPlanExcerpt drops a stale plan when the user asks to replan", () => {
+		const state = withPlanExcerpt(toAwaitingPlanDecisionPhase(sampleState()), "Plan: old")
+		expect(withoutPlanExcerpt(state).planExcerpt).toBeUndefined()
+		expect(state.planExcerpt).toBe("Plan: old")
+	})
+
 	it("degrades planning to plan_only", () => {
-		const planning = toPlanPhase(sampleState(), "plan_then_execute")
+		const planning = toPlanPhase(sampleState(), "plan_ask_execute")
 		expect(toPlanOnlyPhase(planning).phase).toBe("plan_only")
 	})
 
@@ -95,7 +106,7 @@ describe("state machine", () => {
 
 	it("restores valid persisted state", () => {
 		const state = {
-			...toPlanPhase({ ...sampleState(), correctionsUsed: 1 }, "plan_then_execute"),
+			...toPlanPhase({ ...sampleState(), correctionsUsed: 1 }, "plan_ask_execute"),
 			planExcerpt: "Plan: 1. do it",
 		}
 		const restored = restoreState(JSON.parse(JSON.stringify(state)))

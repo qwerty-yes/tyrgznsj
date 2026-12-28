@@ -20,13 +20,13 @@ export interface ScoreQuestion {
 
 export type JevQuestion = ChoiceQuestion | ScoreQuestion
 
-export type PlanStrategy = "direct" | "plan_only" | "plan_then_execute"
+export type PlanStrategy = "direct" | "plan_only" | "plan_ask_execute"
 
 export type Tier = "small" | "normal" | "strong"
 
 export type ToolReviewChoice = "continue" | "retry_tool" | "change_approach" | "stop"
 
-export const PLAN_STRATEGIES: readonly PlanStrategy[] = ["direct", "plan_only", "plan_then_execute"]
+export const PLAN_STRATEGIES: readonly PlanStrategy[] = ["direct", "plan_only", "plan_ask_execute"]
 
 export const TIERS: readonly Tier[] = ["small", "normal", "strong"]
 
@@ -45,8 +45,8 @@ export const planStrategyQuestion: ChoiceQuestion = {
 	criteria: {
 		direct: "Small or clear task; execute immediately.",
 		plan_only: "The requested deliverable is a plan, analysis or review; do not implement.",
-		plan_then_execute:
-			"Multi-step or risky task; produce a read-only plan first, then execute it in the same session.",
+		plan_ask_execute:
+			"Multi-step or risky task; produce a read-only plan first, then ask the user whether to execute it, revise the plan, or stop without executing.",
 	},
 }
 

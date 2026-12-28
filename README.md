@@ -23,14 +23,14 @@ Rules hold the hard lines. JEV handles the in-between calls. You get the uncerta
 
 | Decision | OpenCode V1 hook | Output |
 |---|---|---|
-| Planning strategy | `chat.message` | `direct` / `plan_only` / `plan_then_execute` |
+| Planning strategy | `chat.message` | `direct` / `plan_only` / `plan_ask_execute` |
 | Model tier (reasoning effort) | `chat.message` → `chat.params` | `small` / `normal` / `strong`, mapped to the current model's reasoning effort (defaults `low` / `high` / `max`) |
 | Permission | `tool.execute.before` (+ `permission.ask` when the host fires it) | allow / ask / deny |
 | Tool result review | `tool.execute.after` | `continue` / `retry_tool` / `change_approach` / `stop` |
 | Outcome | `event: session.idle` | `finish` / `retry` / `replan` |
 | Compaction checkpoint | `experimental.session.compacting` | governance checkpoint appended to the compaction context |
 
-`plan_strategy` and `tier` share one JEV request. A `plan_then_execute` task spends one additional outcome request to validate the plan before execution. Planning revisions and execution corrections share a hard budget of **2** automatic corrections.
+`plan_strategy` and `tier` share one JEV request. A `plan_ask_execute` task spends one additional outcome request to validate the plan and then asks you whether to **execute it / replan / stop without executing** by posting a `[jev plan]` message (reply `1`/`execute`, `2`/`replan`, `3`/`stop`, or the Chinese equivalents). Automatic plan self-healing and execution corrections share a hard budget of **2**; a user-requested replan does not consume that automatic budget.
 
 ```text
 user prompt
@@ -40,9 +40,10 @@ route: plan_strategy + tier
    ├─ direct ────────────────────────────────┐
    ├─ plan_only (read-only) ─────────────────┤
    └─ planning (read-only)                   │
-        │ idle → outcome validates the plan  │
-        ├─ retry/replan → revise the plan    │
-        ├─ finish → restore tools, execute   │
+        │ idle → outcome validates → ask user │
+        ├─ execute → restore tools, run plan │
+        ├─ replan → revise plan (read-only)  │
+        ├─ stop → end without executing      │
         └─ low confidence / failure → stop   │
                                               ▼
                                   idle → outcome validates delivery
@@ -53,6 +54,7 @@ route: plan_strategy + tier
 - The read-only phase is enforced in two places: the plan instruction is appended to `message.system`, and `tool.execute.before` rejects mutating tools and unsafe shell commands with the full argument payload.
 - Permission flow: phase gate → deterministic rules → JEV adjudication → OpenCode's own permission prompt for `ask` verdicts.
 - Task state lives in memory per session. The V1 plugin API has no storage hook, so state is lost when the server restarts.
+- The `plan_ask_execute` question is an in-session `[jev plan]` message; replies are parsed in `chat.message` by number/keyword (`1`/`execute`, `2`/`replan`, `3`/`stop`, plus Chinese equivalents). Sending an unrelated new request instead of answering re-routes it as a new task.
 
 ## Install
 
@@ -116,7 +118,6 @@ The plugin never switches models: a tier only changes the reasoning effort of th
 | `OPENCODE_JEV_OUTCOME_CONFIDENCE` | `0.8` | Minimum confidence for outcome answers |
 | `OPENCODE_JEV_MAX_CORRECTIONS` | `2` | Automatic correction budget (hard cap 2) |
 | `OPENCODE_JEV_OUTCOME_GIT_DIFF` | `false` | Attach `git diff --stat` to outcome evidence |
-| `OPENCODE_JEV_PLAN_AUTO_EXECUTE` | `true` | Continue automatically after an accepted plan |
 | `OPENCODE_JEV_CORRECTION_ESCALATION` | `true` | On outcome `retry`/`replan`, raise reasoning effort one tier for the correction |
 | `OPENCODE_JEV_CORRECTION_MAX_TIER` | `strong` | Highest tier an escalation step may reach (`small`/`normal`/`strong`) |
 | `OPENCODE_JEV_LOG_DIR` | platform state dir | Per-session JSONL decision logs |
@@ -127,10 +128,10 @@ Invalid configuration degrades instead of crashing: routing falls back to `direc
 ## How it maps to OpenCode V1
 
 - **Route** — `chat.message` calls JEV before the user message is saved, records the task's reasoning-effort `variant` and writes `output.message.variant`; `chat.params` then merges that variant's options into the actual model request (e.g. DeepSeek's `reasoning_effort`). The model is never switched and the tier applies to that run only. The current reasoning effort is kept when confidence is below the threshold, the mapped variant name is invalid, or the model catalogue explicitly lists variants without the target one; each one-time warning is written to `warnings-<session>.log` in the log directory instead of being printed to the prompt area.
-- **Plan phase** — the read-only instruction is appended to `output.message.system` (OpenCode appends `message.system` to the request system prompt), and `output.message.tools` marks non-read tools as disabled. `tool.execute.before` enforces the same gate with full arguments; shell commands must match the read-only allowlist. A blocked call returns guidance telling the model to deliver the plan as text (`Plan:` header). If a planning run ends without any plan evidence, the governor nudges the model back onto the plan instruction (sharing the corrections budget) instead of rejecting it outright; when the budget is exhausted it stops and leaves a `[jev]` notice.
+- **Plan phase** — the read-only instruction is appended to `output.message.system` (OpenCode appends `message.system` to the request system prompt), and `output.message.tools` marks non-read tools as disabled. `tool.execute.before` enforces the same gate with full arguments; shell commands must match the read-only allowlist. A blocked call returns guidance telling the model to deliver the plan as text (`Plan:` header). If a planning run ends without any plan evidence, the governor nudges the model back onto the plan instruction (sharing the corrections budget) instead of rejecting it outright; when the budget is exhausted it stops and leaves a `[jev]` notice. For `plan_ask_execute`, an accepted plan moves to `awaiting_plan_decision` and the plugin posts a `[jev plan]` question; your next message is parsed as execute (enter `executing`), replan (clear the old excerpt and return to read-only `planning`, optional feedback allowed), or stop (clear the task and have the model only confirm). Unrecognized replies are routed as a new task.
 - **Stats** — `/jev stats` aggregates the session's JSONL decision log: route distribution and tier skips, permission allow/ask/block counts, outcome finish/correction/budget outcomes by phase, plus tool-review and compaction counts when present, and JEV call count, latency and token usage. It reads the log file, so it also covers decisions made before a restart.
 - **Permission** — `tool.execute.before` runs before the tool's own permission request: it enforces the phase gate, deterministic hard-deny rules, and the JEV verdict. A JEV `allow` proceeds (OpenCode's own prompt still applies if configured); `deny` throws and blocks the call; `ask` is not auto-allowed and defers to OpenCode's native permission rules (it runs silently when the host's `bash` permission is `allow`, and prompts when it is `ask`). The `permission.ask` hook is also implemented for builds that fire it, but OpenCode 1.19.x does not.
-- **Outcome** — `event: session.idle` marks the end of a run. The judge reads `client.session.messages()`, converts the latest run's tool parts into tool evidence, and on `retry`/`replan` calls `client.session.prompt()` with a bounded correction. Each correction escalates the task's reasoning effort tier by one step (`small → normal → strong`, i.e. `low → high → max`) up to `OPENCODE_JEV_CORRECTION_MAX_TIER` and checks that the current model supports the target variant; the escalated reasoning effort is used for the correction prompt and the model stays the same. An accepted plan is continued with an execution prompt at the routed reasoning effort.
+- **Outcome** — `event: session.idle` marks the end of a run. The judge reads `client.session.messages()`, converts the latest run's tool parts into tool evidence, and on `retry`/`replan` calls `client.session.prompt()` with a bounded correction. Each correction escalates the task's reasoning effort tier by one step (`small → normal → strong`, i.e. `low → high → max`) up to `OPENCODE_JEV_CORRECTION_MAX_TIER` and checks that the current model supports the target variant; the escalated reasoning effort is used for the correction prompt and the model stays the same. An accepted plan asks you first and only continues at the routed reasoning effort after you confirm execution.
 - **Tool review** — after a mutating/shell/custom tool finishes, `tool.execute.after` applies deterministic checks (non-zero exit code or failure patterns in the title/output); read-only and UI tools are never reviewed, and sensitive outputs are dropped instead of sent. Suspicious results are capped at **4** JEV requests per user turn (deduplicated by call id) and classified as `continue`, `retry_tool`, `change_approach` or `stop`. Non-`continue` guidance is appended to `output.output` so the model sees it in the same run; failures degrade to `continue` and leave the output untouched.
 - **Compaction** — `experimental.session.compacting` appends a `[JEV CHECKPOINT]` block to the compaction context while a task is active: task id, phase, tier, correction budget, original request, the accepted plan excerpt (saved when planning transitions to executing), recent approved actions and the active phase constraint. Each checkpoint is logged as a `compaction` decision.
 - **Demo mode** — a session-level `/jev demo [on|off]` toggle (off by default; it only observes and never changes governance). When on, the plugin records triggered decision points in memory in lifecycle order and, once the task settles (outcome settle, exhausted correction budget, …), appends a `[jev demo]` block through `client.session.prompt(..., noReply: true)`. The notice triggers no model reply and is not counted as a model run. A new task starts a fresh demo transcript.
