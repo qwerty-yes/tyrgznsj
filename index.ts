@@ -892,7 +892,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 			const permissionEffect = permissionEffective.startsWith("block")
 				? "拦截"
 				: permissionEffective.startsWith("ask")
-					? "交由人工确认"
+					? "未自动放行，交由 OpenCode 权限处理"
 					: "放行执行"
 			recordDemo(
 				entry,

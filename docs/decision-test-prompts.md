@@ -67,9 +67,49 @@
 
 - 预期其他现象：助手快速给出排序结果，不调用工具；`/jev stats` 的 `routes` 中 `small` 计数 +1。若档位置信度低于 0.8，会显示 `保持当前模型（JEV 建议 ...，置信不足）`，不会切换模型。
 
+**升档提示词（`small`/`normal` → `strong`）：**
+
+- 使用前提：当前会话模型为 DeepSeek V4 Flash（默认配置下 `small`/`normal` 档都是 Flash）；如果当前已经是 V4 Pro，模型引用不变，但仍会显示判定为 `strong`。
+- 目标：触发 `strong` 档位并切换到 DeepSeek V4 Pro
+- 提示词：
+
+```text
+请深入分析微服务架构下跨模块一致性难题：订单、库存和支付服务如何避免重复扣款、脏读和补偿失败？只输出修复设计不要写代码。
+```
+
+- 预期演示块输出：
+
+```text
+- 规划策略 → plan_only（置信 x）：进入只读计划阶段（禁止修改）
+- 模型档位 → strong（置信 x）：切换到 deepseek:deepseek-v4-pro
+- 结果校验 → settle (finish)（action 置信 y）：任务完成
+```
+
+- 说明：该提示词只要求文字分析、不写代码，但涉及跨服务一致性设计，真实 JEV 返回 `tier = strong` 置信度约 0.93、`plan_strategy = plan_only` 置信度约 0.89；因为 `plan_only` 会禁止修改文件，所以模型只输出分析，不会真的改动代码。
+
 ## 3. 工具权限（permission）
 
-- 待补充
+- 目标：触发 `allow (jev)`，让 JEV 放行一次工具调用
+- 验证状态：待验证
+- 提示词：
+
+```text
+请运行 `node --version` 确认 Node 版本，这是我明确授权的只读命令。
+```
+
+- 预期演示块输出：
+
+```text
+- 规划策略 → direct（置信 x）：直接执行
+- 模型档位 → small（置信 x）：切换到 deepseek:deepseek-flash
+- 工具权限 → bash：allow (jev)（置信 x），放行执行
+- 结果校验 → settle (finish)（action 置信 y）：任务完成
+```
+
+- 预期其他现象：助手执行 `node --version` 并返回版本号；`/jev stats` 的 `permissions` 中 `allow` 计数 +1。真实 JEV 对这条提示词返回 `plan_strategy = direct` 置信度约 0.99、`tier = small` 约 0.86、`action = allow` 约 0.98，均高于阈值，不会进入只读规划阶段，也不需要人工确认。
+- 可选 `ask` 分支：提示词 `请运行 node -e "console.log('hello')" 并告诉我输出。` 在直接执行阶段通常得到 `ask (human)`，演示块显示 `工具权限 → bash：ask (human)（置信 x），未自动放行，交由 OpenCode 权限处理`。
+- 注意：OpenCode 1.19.x 不会触发插件的 `permission.ask` 钩子，插件无法在 JEV 判 `ask` 时主动弹出确认框，只能不自动放行并交回 OpenCode 自身的权限系统。若 OpenCode 配置里 `bash` 权限为 `allow`，命令会直接执行、看不到确认弹窗；要在 `ask` 时真正弹出确认，需要在 OpenCode 配置里把 `bash` 权限设为 `ask`（如 `"permission": {"bash": "ask"}`），此时所有 bash 调用都会经过宿主权限确认，包括 JEV 判 `allow` 的调用。
+- 说明：`rm -rf`、`sudo`、`chmod 777` 等会先被确定性硬规则拦截（`block (hard_deny)`），不一定进入 JEV 裁决，不建议用危险命令测试。
 
 ## 4. 工具结果复核（tool_review）
 
