@@ -24,8 +24,8 @@ export interface JevState {
 	phase: JevPhase
 	tier: JevTier
 	correctionsUsed: number
-	/** `${provider}:${id}` of the model the router last set, for manual-override detection. */
-	lastSetModelId?: string
+	/** Reasoning-effort variant applied to this task, when OpenCode supports it. */
+	variant?: string
 	/** Scrubbed excerpt of the accepted plan, kept for compaction checkpoints. */
 	planExcerpt?: string
 }
@@ -38,7 +38,7 @@ export function newTaskId(): string {
 	return `t${Date.now().toString(36)}-${random}`
 }
 
-export function createTaskState(originalPrompt: string, tier: JevTier, lastSetModelId?: string): JevState {
+export function createTaskState(originalPrompt: string, tier: JevTier, variant?: string): JevState {
 	return {
 		schemaVersion: 1,
 		taskId: newTaskId(),
@@ -46,7 +46,7 @@ export function createTaskState(originalPrompt: string, tier: JevTier, lastSetMo
 		phase: "direct",
 		tier,
 		correctionsUsed: 0,
-		...(lastSetModelId !== undefined ? { lastSetModelId } : {}),
+		...(variant !== undefined ? { variant } : {}),
 	}
 }
 
@@ -92,9 +92,9 @@ export function escalateTier(tier: JevTier, maxTier: JevTier): JevTier {
 	return TIERS[Math.min(index + 1, ceiling)]!
 }
 
-/** Apply an escalated tier and model reference to the task state. */
-export function withEscalatedTier(state: JevState, tier: JevTier, modelRef: string): JevState {
-	return { ...state, tier, lastSetModelId: modelRef }
+/** Apply an escalated tier and reasoning-effort variant to the task state. */
+export function withEscalatedTier(state: JevState, tier: JevTier, variant?: string): JevState {
+	return { ...state, tier, ...(variant !== undefined ? { variant } : {}) }
 }
 
 /** Type guard for state restored from plugin storage. */
@@ -109,7 +109,7 @@ export function restoreState(data: unknown): JevState | undefined {
 	if (typeof raw["correctionsUsed"] !== "number" || !Number.isInteger(raw["correctionsUsed"]) || raw["correctionsUsed"] < 0) {
 		return undefined
 	}
-	if (raw["lastSetModelId"] !== undefined && typeof raw["lastSetModelId"] !== "string") return undefined
+	if (raw["variant"] !== undefined && typeof raw["variant"] !== "string") return undefined
 	if (raw["planExcerpt"] !== undefined && typeof raw["planExcerpt"] !== "string") return undefined
 	return {
 		schemaVersion: 1,
@@ -118,7 +118,7 @@ export function restoreState(data: unknown): JevState | undefined {
 		phase: raw["phase"] as JevPhase,
 		tier: raw["tier"] as JevTier,
 		correctionsUsed: raw["correctionsUsed"],
-		...(raw["lastSetModelId"] !== undefined ? { lastSetModelId: raw["lastSetModelId"] as string } : {}),
+		...(raw["variant"] !== undefined ? { variant: raw["variant"] as string } : {}),
 		...(raw["planExcerpt"] !== undefined ? { planExcerpt: raw["planExcerpt"] as string } : {}),
 	}
 }

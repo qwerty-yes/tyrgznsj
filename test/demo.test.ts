@@ -22,10 +22,9 @@ describe("demo summary formatting", () => {
 		)
 	})
 
-	it("maps tier-switch skip reasons to readable explanations", () => {
-		expect(describeSkipReason("manual_override")).toBe("手动接管模型，不覆盖")
-		expect(describeSkipReason("unresolved_model")).toBe("模型不在可用目录")
-		expect(describeSkipReason("auth_not_configured")).toBe("provider 未鉴权")
+	it("maps tier variant skip reasons to readable explanations", () => {
+		expect(describeSkipReason("invalid_variant")).toBe("思考强度名称无效")
+		expect(describeSkipReason("variant_not_supported")).toBe("当前模型不支持该思考强度")
 		expect(describeSkipReason("something_new")).toBe("something_new")
 		expect(describeSkipReason(undefined)).toBe("未知原因")
 	})

@@ -31,13 +31,13 @@ describe("state machine", () => {
 		expect(ids.size).toBe(100)
 	})
 
-	it("createTaskState starts in direct with the given tier and optional model ref", () => {
-		const state = createTaskState("do it", "strong", "anthropic:claude-opus")
+	it("createTaskState starts in direct with the given tier and optional reasoning effort variant", () => {
+		const state = createTaskState("do it", "strong", "max")
 		expect(state.phase).toBe("direct")
 		expect(state.tier).toBe("strong")
 		expect(state.correctionsUsed).toBe(0)
-		expect(state.lastSetModelId).toBe("anthropic:claude-opus")
-		expect(createTaskState("x", "small").lastSetModelId).toBeUndefined()
+		expect(state.variant).toBe("max")
+		expect(createTaskState("x", "small").variant).toBeUndefined()
 	})
 
 	it("transitions direct → planning/plan_only", () => {
@@ -78,10 +78,10 @@ describe("state machine", () => {
 		expect(escalateTier("small", "small")).toBe("small")
 	})
 
-	it("withEscalatedTier updates the tier and remembered model reference", () => {
-		const next = withEscalatedTier(sampleState(), "strong", "mock:strong")
+	it("withEscalatedTier updates the tier and reasoning effort variant", () => {
+		const next = withEscalatedTier(sampleState(), "strong", "max")
 		expect(next.tier).toBe("strong")
-		expect(next.lastSetModelId).toBe("mock:strong")
+		expect(next.variant).toBe("max")
 		expect(next.taskId).toBe("t-1")
 	})
 
@@ -110,7 +110,7 @@ describe("state machine", () => {
 		expect(restoreState({ ...sampleState(), tier: "ultra" })).toBeUndefined()
 		expect(restoreState({ ...sampleState(), correctionsUsed: -1 })).toBeUndefined()
 		expect(restoreState({ ...sampleState(), correctionsUsed: 1.5 })).toBeUndefined()
-		expect(restoreState({ ...sampleState(), lastSetModelId: 42 })).toBeUndefined()
+		expect(restoreState({ ...sampleState(), variant: 42 })).toBeUndefined()
 		expect(restoreState({ ...sampleState(), planExcerpt: 42 })).toBeUndefined()
 	})
 })

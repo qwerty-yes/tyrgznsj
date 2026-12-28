@@ -17,7 +17,7 @@ const CONFIG: JevConfig = {
 	apiKey: "sk-secret-0123456789",
 	model: "typesafe/jev-1.13",
 	timeoutMs: 3000,
-	models: { small: "acme:small-model", normal: "acme:normal-model", strong: "acme:strong-model" },
+	variants: { small: "low", normal: "high", strong: "max" },
 	routeConfidence: 0.8,
 	permissionConfidence: 0.9,
 	outcomeConfidence: 0.8,

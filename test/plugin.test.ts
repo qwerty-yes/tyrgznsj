@@ -142,9 +142,6 @@ function stubFetch(responses: unknown[]): void {
 
 function enableJev(): void {
 	process.env["OPENCODE_JEV_API_KEY"] = "test-key"
-	process.env["OPENCODE_JEV_MODEL_SMALL"] = "mock:small"
-	process.env["OPENCODE_JEV_MODEL_NORMAL"] = "mock:normal"
-	process.env["OPENCODE_JEV_MODEL_STRONG"] = "mock:strong"
 }
 
 let logDir: string
@@ -166,6 +163,7 @@ describe("OpenCode V1 plugin wiring", () => {
 	it("returns the decision hooks, the event hook and the /jev command hook", async () => {
 		const { hooks } = await setup()
 		expect(typeof hooks["chat.message"]).toBe("function")
+		expect(typeof hooks["chat.params"]).toBe("function")
 		expect(typeof hooks["tool.execute.before"]).toBe("function")
 		expect(typeof hooks["tool.execute.after"]).toBe("function")
 		expect(typeof hooks["permission.ask"]).toBe("function")
@@ -203,7 +201,7 @@ describe("OpenCode V1 plugin wiring", () => {
 		expect(sent[0].text).toContain("tier normal")
 	})
 
-	it("routes to the strong tier and enters the read-only plan phase", async () => {
+	it("routes to the strong tier, raises reasoning effort, and enters the read-only plan phase", async () => {
 		enableJev()
 		stubFetch([routeAnswers("plan_then_execute", "strong")])
 		const { hooks } = await setup({
@@ -211,7 +209,9 @@ describe("OpenCode V1 plugin wiring", () => {
 				all: [
 					{
 						id: "mock",
-						models: { small: { id: "small" }, normal: { id: "normal" }, strong: { id: "strong" } },
+						models: {
+							normal: { id: "normal", variants: { low: {}, high: {}, max: {} } },
+						},
 					},
 				],
 				connected: ["mock"],
@@ -222,7 +222,8 @@ describe("OpenCode V1 plugin wiring", () => {
 		const { message, parts } = userMessage("refactor the auth module")
 		await hooks["chat.message"]({ sessionID: "s1" }, { message, parts })
 
-		expect(message.model).toEqual({ providerID: "mock", modelID: "strong" })
+		expect(message.model).toEqual({ providerID: "mock", modelID: "normal" })
+		expect((message as { variant?: string }).variant).toBe("max")
 		expect(message.system).toContain("READ-ONLY")
 		expect(message.tools).toEqual({
 			read: true,
@@ -232,6 +233,61 @@ describe("OpenCode V1 plugin wiring", () => {
 			bash: true,
 			custom_tool: false,
 		})
+	})
+
+	it("merges the routed variant options into chat.params for the actual model request", async () => {
+		enableJev()
+		stubFetch([routeAnswers("direct", "strong")])
+		const { hooks } = await setup({
+			providerList: {
+				all: [
+					{
+						id: "mock",
+						models: {
+							normal: {
+								id: "normal",
+								variants: {
+									low: { reasoningEffort: "low" },
+									high: { reasoningEffort: "high" },
+									max: { reasoningEffort: "max" },
+								},
+							},
+						},
+					},
+				],
+				connected: ["mock"],
+			},
+		})
+		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("solve this hard problem"))
+		const out = { options: {} as Record<string, unknown> }
+		await hooks["chat.params"](
+			{
+				sessionID: "s1",
+				model: {
+					variants: {
+						low: { reasoningEffort: "low" },
+						high: { reasoningEffort: "high" },
+						max: { reasoningEffort: "max" },
+					},
+				},
+			},
+			out,
+		)
+		expect(out.options.reasoningEffort).toBe("max")
+	})
+
+	it("falls back to reasoningEffort when the catalogue omits variants and ignores untracked sessions", async () => {
+		enableJev()
+		stubFetch([routeAnswers("direct", "normal")])
+		const { hooks } = await setup()
+		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("do it"))
+		const out = { options: {} as Record<string, unknown> }
+		await hooks["chat.params"]({ sessionID: "s1", model: {} }, out)
+		expect(out.options.reasoningEffort).toBe("high")
+
+		const untouched = { options: { temperature: 0.2 } as Record<string, unknown> }
+		await hooks["chat.params"]({ sessionID: "unknown", model: {} }, untouched)
+		expect(untouched.options).toEqual({ temperature: 0.2 })
 	})
 
 	it("hard-blocks mutating tools and unsafe shell in the plan phase", async () => {
@@ -329,7 +385,7 @@ describe("OpenCode V1 plugin wiring", () => {
 		expect(command.parts[0].text).toContain("idle")
 	})
 
-	it("escalates the model tier when outcome judgment asks for a correction", async () => {
+	it("escalates reasoning effort when outcome judgment asks for a correction", async () => {
 		enableJev()
 		stubFetch([
 			routeAnswers("direct", "normal"),
@@ -363,8 +419,11 @@ describe("OpenCode V1 plugin wiring", () => {
 		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
 
 		expect(client.promptCalls).toHaveLength(1)
-		expect(client.promptCalls[0]?.body.model).toEqual({ providerID: "mock", modelID: "strong" })
-		expect(client.promptCalls[0]?.body.parts[0].text).toContain("Model tier was escalated from normal to strong")
+		expect(client.promptCalls[0]?.body.model).toBeUndefined()
+		expect((client.promptCalls[0]?.body as { variant?: string }).variant).toBe("max")
+		expect(client.promptCalls[0]?.body.parts[0].text).toContain(
+			"Model tier was escalated from normal to strong for this correction (reasoning effort: max)",
+		)
 	})
 
 	it("respects the escalation cap and the disable switch", async () => {
@@ -396,7 +455,8 @@ describe("OpenCode V1 plugin wiring", () => {
 		})
 		await capped.hooks["chat.message"]({ sessionID: "s1" }, userMessage("fix the bug"))
 		await capped.hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
-		expect(capped.client.promptCalls[0]?.body.model).toEqual({ providerID: "mock", modelID: "normal" })
+		expect(capped.client.promptCalls[0]?.body.model).toBeUndefined()
+		expect((capped.client.promptCalls[0]?.body as { variant?: string }).variant).toBe("high")
 		expect(capped.client.promptCalls[0]?.body.parts[0].text).not.toContain("tier was escalated")
 
 		process.env["OPENCODE_JEV_CORRECTION_MAX_TIER"] = "strong"
@@ -420,7 +480,8 @@ describe("OpenCode V1 plugin wiring", () => {
 		})
 		await disabled.hooks["chat.message"]({ sessionID: "s2" }, userMessage("fix the bug", "s2"))
 		await disabled.hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s2" } } })
-		expect(disabled.client.promptCalls[0]?.body.model).toEqual({ providerID: "mock", modelID: "normal" })
+		expect(disabled.client.promptCalls[0]?.body.model).toBeUndefined()
+		expect((disabled.client.promptCalls[0]?.body as { variant?: string }).variant).toBe("high")
 		expect(disabled.client.promptCalls[0]?.body.parts[0].text).not.toContain("tier was escalated")
 	})
 
@@ -887,7 +948,7 @@ describe("OpenCode V1 plugin wiring", () => {
 		const demoText = demoNotice.parts[0].text as string
 		expect(demoText).toContain("[jev demo] 演示模式")
 		expect(demoText).toContain("规划策略 → direct（置信 0.95）：直接执行")
-		expect(demoText).toContain("模型档位 → normal（置信 0.95）：保持 mock:normal")
+		expect(demoText).toContain("模型档位 → normal（置信 0.95）：切换为思考强度 high")
 		expect(demoText).toContain("工具结果复核 → bash：retry_tool（置信 0.95），已将指引追加到工具输出")
 		expect(demoText).toContain("压缩保留 → preserved：已向压缩上下文注入治理检查点")
 		expect(demoText).toContain("结果校验 → settle (finish)（action 置信 0.95）：任务完成")
@@ -966,7 +1027,7 @@ describe("OpenCode V1 plugin wiring", () => {
 			await vi.waitFor(() => {
 				const text = existsSync(path) ? readFileSync(path, "utf8") : ""
 				expect(text).toContain("[jev] plan_strategy confidence 0.50 < 0.8; defaulting to direct")
-				expect(text).toContain("[jev] tier confidence 0.50 < 0.8; keeping current model")
+				expect(text).toContain("[jev] tier confidence 0.50 < 0.8; keeping current reasoning effort")
 			})
 			expect(warn).not.toHaveBeenCalled()
 		} finally {

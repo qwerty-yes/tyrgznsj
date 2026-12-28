@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest"
 import {
 	loadConfig,
 	MAX_CORRECTIONS_HARD_CAP,
-	parseModelRef,
 	DEFAULT_JEV_URL,
 	DEFAULT_JEV_MODEL,
 	defaultLogDir,
@@ -10,34 +9,11 @@ import {
 
 const VALID_ENV = {
 	OPENCODE_JEV_API_KEY: "sk-test-key-0123456789",
-	OPENCODE_JEV_MODEL_SMALL: "anthropic:claude-haiku",
-	OPENCODE_JEV_MODEL_NORMAL: "anthropic:claude-sonnet",
-	OPENCODE_JEV_MODEL_STRONG: "openrouter:google/gemini-2.5-pro",
 }
 
 function load(env: Record<string, string | undefined>) {
 	return loadConfig({ env, platform: "linux", homeDir: "/home/test" })
 }
-
-describe("parseModelRef", () => {
-	it("splits on the first colon", () => {
-		expect(parseModelRef("openrouter:google/gemini-2.5-pro")).toEqual({
-			provider: "openrouter",
-			modelId: "google/gemini-2.5-pro",
-		})
-	})
-
-	it("keeps colons inside the model id", () => {
-		expect(parseModelRef("provider:model:exacto")).toEqual({ provider: "provider", modelId: "model:exacto" })
-	})
-
-	it("rejects refs without a colon, empty parts, or whitespace", () => {
-		expect(parseModelRef("claude-sonnet")).toBeUndefined()
-		expect(parseModelRef(":model")).toBeUndefined()
-		expect(parseModelRef("provider:")).toBeUndefined()
-		expect(parseModelRef("pro vider:model")).toBeUndefined()
-	})
-})
 
 describe("loadConfig", () => {
 	it("fills defaults for a valid environment", () => {
@@ -58,10 +34,10 @@ describe("loadConfig", () => {
 			logDir: "/home/test/.local/state/opencode-jev",
 			apiKey: "sk-test-key-0123456789",
 		})
-		expect(config?.models).toEqual({
-			small: "anthropic:claude-haiku",
-			normal: "anthropic:claude-sonnet",
-			strong: "openrouter:google/gemini-2.5-pro",
+		expect(config?.variants).toEqual({
+			small: "low",
+			normal: "high",
+			strong: "max",
 		})
 	})
 
@@ -101,8 +77,12 @@ describe("loadConfig", () => {
 			OPENCODE_JEV_PLAN_AUTO_EXECUTE: "false",
 			OPENCODE_JEV_CORRECTION_ESCALATION: "false",
 			OPENCODE_JEV_CORRECTION_MAX_TIER: "normal",
+			OPENCODE_JEV_VARIANT_SMALL: "minimal",
+			OPENCODE_JEV_VARIANT_NORMAL: "medium",
+			OPENCODE_JEV_VARIANT_STRONG: "max",
 			OPENCODE_JEV_LOG_DIR: "/var/log/jev",
 		})
+		expect(config?.variants).toEqual({ small: "minimal", normal: "medium", strong: "max" })
 		expect(config).toMatchObject({
 			url: "https://decisions.example.com/v1",
 			model: "custom/jev-2",
@@ -130,9 +110,8 @@ describe("loadConfig", () => {
 		expect(load({ ...VALID_ENV, OPENCODE_JEV_PERMISSION_CONFIDENCE: "-0.1" }).config).toBeUndefined()
 	})
 
-	it("rejects missing or malformed tier models", () => {
-		expect(load({ ...VALID_ENV, OPENCODE_JEV_MODEL_SMALL: undefined }).config).toBeUndefined()
-		expect(load({ ...VALID_ENV, OPENCODE_JEV_MODEL_STRONG: "no-colon" }).config).toBeUndefined()
+	it("rejects malformed reasoning-effort variants", () => {
+		expect(load({ ...VALID_ENV, OPENCODE_JEV_VARIANT_SMALL: "lo w" }).config).toBeUndefined()
 	})
 
 	it("rejects an unknown correction escalation cap", () => {

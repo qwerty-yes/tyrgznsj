@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Model tier now changes reasoning effort instead of switching models:
+  `chat.message` records the task `variant` and writes `output.message.variant`
+  (defaults `small → low`, `normal → high`, `strong → max`, overridable with
+  `OPENCODE_JEV_VARIANT_SMALL/NORMAL/STRONG`); `chat.params` merges the
+  variant's option fragment into each model request (e.g. `reasoningEffort`),
+  and injected continuation / correction prompts carry the same `variant`.
+  `OPENCODE_JEV_MODEL_*` and the model-switch guards are removed. If the
+  current model's catalogue lists `variants` without the target one, the current
+  reasoning effort is kept and a warning is logged.
+
 ## 0.2.0
 
 - OpenCode **V1** plugin implementation (`@opencode-ai/plugin`, `plugin` config key)

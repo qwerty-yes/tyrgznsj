@@ -16,21 +16,13 @@ export function formatDemoSummary(lines: readonly string[]): string {
 	return ["[jev demo] 演示模式 · 本次任务触发的决策点：", ...lines.map((line) => `- ${line}`)].join("\n")
 }
 
-/** Map a tier-switch skip reason to a short Chinese explanation for demos. */
+/** Map a reasoning-effort variant skip reason to a short Chinese explanation for demos. */
 export function describeSkipReason(reason: string | undefined): string {
 	switch (reason) {
-		case "manual_override":
-			return "手动接管模型，不覆盖"
-		case "unresolved_model":
-			return "模型不在可用目录"
-		case "context_too_large":
-			return "上下文超出模型窗口"
-		case "image_not_supported":
-			return "档位模型不支持图片输入"
-		case "auth_not_configured":
-			return "provider 未鉴权"
-		case "invalid_target_ref":
-			return "档位模型格式错误"
+		case "invalid_variant":
+			return "思考强度名称无效"
+		case "variant_not_supported":
+			return "当前模型不支持该思考强度"
 		default:
 			return reason ?? "未知原因"
 	}

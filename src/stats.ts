@@ -92,7 +92,7 @@ export function summarizeDecisions(entries: readonly DecisionLogEntry[]): Decisi
 			if (strategyPart === "direct") stats.route.direct += 1
 			else if (strategyPart === "plan_only") stats.route.planOnly += 1
 			else if (strategyPart === "plan_then_execute") stats.route.planThenExecute += 1
-			if (tierPart.includes("kept current model")) stats.route.tierKept += 1
+			if (tierPart.includes("kept current")) stats.route.tierKept += 1
 		} else if (entry.decisionKind === "permission") {
 			stats.byKind.permission += 1
 			if (effective.startsWith("allow")) stats.permission.allow += 1

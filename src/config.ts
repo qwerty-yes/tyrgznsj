@@ -4,7 +4,7 @@
  * Validation is split in two (docs/design.md §12):
  * - load time: strings and numbers only. Invalid config => degraded mode with
  *   a single server-log notice; permissions remain fail-closed.
- * - first route: tier model resolvability (see src/route.ts) — the model
+ * - first route: tier variant support (see src/route.ts) — the model
  *   catalogue is resolved from the running OpenCode server.
  */
 
@@ -12,7 +12,7 @@ import { homedir } from "node:os"
 import { posix, win32 } from "node:path"
 import type { Tier } from "./questions.ts"
 
-export interface JevModels {
+export interface JevVariants {
 	small: string
 	normal: string
 	strong: string
@@ -23,7 +23,7 @@ export interface JevConfig {
 	apiKey: string
 	model: string
 	timeoutMs: number
-	models: JevModels
+	variants: JevVariants
 	routeConfidence: number
 	permissionConfidence: number
 	outcomeConfidence: number
@@ -102,33 +102,22 @@ function parseNumber(value: string | undefined): number | undefined {
 	return Number.isFinite(parsed) ? parsed : Number.NaN
 }
 
-/**
- * Parse a `provider:modelId` reference, splitting on the FIRST colon — model
- * IDs may themselves contain `/` or `:` (e.g. openrouter `google/gemini-2.5-pro`).
- */
-export function parseModelRef(ref: string): { provider: string; modelId: string } | undefined {
-	const colon = ref.indexOf(":")
-	// Also require no whitespace; refs come from environment variables.
-	if (colon <= 0 || colon === ref.length - 1 || /\s/.test(ref)) return undefined
-	return { provider: ref.slice(0, colon), modelId: ref.slice(colon + 1) }
-}
+export const DEFAULT_VARIANTS: JevVariants = { small: "low", normal: "high", strong: "max" }
 
-function loadModels(env: Record<string, string | undefined>): JevModels | undefined {
-	const entries: [keyof JevModels, string | undefined][] = [
-		["small", env[`${ENV_PREFIX}MODEL_SMALL`]],
-		["normal", env[`${ENV_PREFIX}MODEL_NORMAL`]],
-		["strong", env[`${ENV_PREFIX}MODEL_STRONG`]],
+function loadVariants(env: Record<string, string | undefined>): JevVariants | undefined {
+	const entries: [keyof JevVariants, string | undefined][] = [
+		["small", env[`${ENV_PREFIX}VARIANT_SMALL`]],
+		["normal", env[`${ENV_PREFIX}VARIANT_NORMAL`]],
+		["strong", env[`${ENV_PREFIX}VARIANT_STRONG`]],
 	]
-	const models = {} as JevModels
+	const variants = { ...DEFAULT_VARIANTS }
 	for (const [tier, value] of entries) {
-		if (value === undefined || value.trim() === "") {
-			return undefined
-		}
-		const ref = value.trim()
-		if (parseModelRef(ref) === undefined) return undefined
-		models[tier] = ref
+		if (value === undefined || value.trim() === "") continue
+		const variant = value.trim()
+		if (/\s/.test(variant)) return undefined
+		variants[tier] = variant
 	}
-	return models
+	return variants
 }
 
 export function loadConfig(options: LoadConfigOptions): ConfigResult {
@@ -157,11 +146,9 @@ export function loadConfig(options: LoadConfigOptions): ConfigResult {
 		return unavailable(`jev: ${ENV_PREFIX}TIMEOUT_MS must be an integer in [${MIN_TIMEOUT_MS}, ${MAX_TIMEOUT_MS}]`)
 	}
 
-	const models = loadModels(env)
-	if (models === undefined) {
-		return unavailable(
-			`jev: ${ENV_PREFIX}MODEL_SMALL/NORMAL/STRONG must all be set in provider:modelId form (model IDs may contain '/')`,
-		)
+	const variants = loadVariants(env)
+	if (variants === undefined) {
+		return unavailable(`jev: ${ENV_PREFIX}VARIANT_SMALL/NORMAL/STRONG must not contain whitespace`)
 	}
 
 	const routeConfidence = parseNumber(env[`${ENV_PREFIX}ROUTE_CONFIDENCE`]) ?? 0.8
@@ -196,7 +183,7 @@ export function loadConfig(options: LoadConfigOptions): ConfigResult {
 			apiKey,
 			model: env[`${ENV_PREFIX}MODEL`]?.trim() || DEFAULT_JEV_MODEL,
 			timeoutMs: timeoutRaw,
-			models,
+			variants,
 			routeConfidence,
 			permissionConfidence,
 			outcomeConfidence,

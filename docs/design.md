@@ -12,7 +12,7 @@
 `opencode-sentinel` 是一个 OpenCode 插件，在 V1 插件钩子上实现四个决策点：
 
 1. `plan_strategy`：当前任务是否需要只读规划阶段；
-2. `tier`：当前任务应使用哪个模型档位；
+2. `tier`：当前任务应使用哪个思考强度档位（映射到当前模型的 `variant`，不切换模型）；
 3. `permission.action`：当前工具调用应放行、询问还是阻止；
 4. `outcome`：当前交付物应结束、纠正还是重新规划。
 
@@ -44,7 +44,7 @@ opencode-sentinel/
 
 | 决策 | OpenCode V1 钩子 | 行为 |
 |---|---|---|
-| `plan_strategy` + `tier` | `"chat.message"` | 一次 JEV 请求同时回答两题；设置任务阶段并改写 `output.message.model` |
+| `plan_strategy` + `tier` | `"chat.message"` + `"chat.params"` | 一次 JEV 请求同时回答两题；设置任务阶段并按档位记录 `variant`；`chat.params` 将 variant 选项合并进模型请求（模型不变） |
 | 只读规划阶段 | `"chat.message"` + `"tool.execute.before"` | 向 `output.message.system` 注入只读指令、在 `message.tools` 标记禁用；由 `tool.execute.before` 强制拦截 |
 | `permission.action` | `"tool.execute.before"`（辅以 `"permission.ask"`） | 阶段门、确定性规则、JEV 裁决；`ask` 交给宿主原生提示 |
 | `outcome` | `event` → `"session.idle"` | 校验计划或最终交付物；用 `client.session.prompt()` 注入纠正并续跑 |
@@ -54,9 +54,15 @@ opencode-sentinel/
 
 核心生命周期事实：
 
-- `chat.message` 在用户消息落库前触发，可以直接改写 `output.message` 的 `model`、`system`
-  和 `tools`；`runLoop` 之后从数据库读到的 `lastUser` 就是改写后的结果，因此档位只作用于
-  这一轮，不需要会话级切换。
+- `chat.message` 在用户消息落库前触发，可以直接改写 `output.message` 的 `variant`、`system`
+  和 `tools`；`runLoop` 之后从数据库读到的 `lastUser` 就是改写后的结果。档位通过任务的
+  `variant` 传递思考强度，不改变 `model`，只作用于这一轮，不需要会话级切换。
+- OpenCode 1.19.x 不会自动把 `chat.message` 写入的 `variant` 转成请求参数，因此插件另外实现
+  `chat.params`：按当前任务的 `variant` 找到 `input.model.variants[variant]` 选项片段
+  （如 DeepSeek 的 `{ reasoningEffort: "low" | "high" | "max" }`）并合并进 `output.options`。
+  模型目录没有 `variants` 时回退设置 `output.options.reasoningEffort = variant`；模型目录
+  有 `variants` 但不含目标 variant 时不修改选项。`chat.params` 每次模型请求都会触发，所以
+  同一任务内的多步工具循环也保持相同思考强度。
 - `runLoop` 的请求准备会把 `input.user.system` 追加到 system prompt 末尾，所以在
   `chat.message` 里写入的只读指令会随每一轮模型调用生效。
 - OpenCode 1.19.x 只存储 `UserMessage.tools`，不会据此裁剪工具；规划阶段的真正约束是
@@ -83,12 +89,14 @@ interface JevState {
   phase: "direct" | "planning" | "executing" | "plan_only"
   tier: "small" | "normal" | "strong"
   correctionsUsed: number
-  lastSetModelId?: string
+  variant?: string
 }
 ```
 
-- `lastSetModelId` 用于区分插件路由和用户手动换模；`chat.message` 的 `input.model`
-  只在宿主显式传入模型时可比较。
+- `variant` 记录插件为当前任务设置的思考强度名称；`chat.message` 从 `input.variant` 或
+  `output.message.variant` 读取用户当前值，并在路由或纠正升级时更新。后续通过
+  `client.session.prompt()` 注入的计划执行/纠正请求会沿用这个 `variant`，让续跑保持同样的
+  思考强度。
 - 只读阶段不保存工具集快照：`tool.execute.before` 每次按当前阶段与完整参数现场判断。
 - 状态只存在内存；`restoreState` 仅用于测试与未来持久化适配。
 - `correctionsUsed` 是 planning 与 executing 共享的任务级预算，默认和硬上限均为 2。
@@ -126,28 +134,31 @@ abort、error、配置不可用等不能安全判定的 settle 路径清空任�
 `chat.message` 把原始任务 prompt 截断和脱敏后发给 JEV：
 
 - `plan_strategy`：`direct`、`plan_only`、`plan_then_execute`；
-- `tier`：`small`、`normal`、`strong`。
+- `tier`：`small`、`normal`、`strong`，通过 `OPENCODE_JEV_VARIANT_SMALL/NORMAL/STRONG`
+  映射为当前模型的思考强度 `variant`，默认 `low`、`high`、`max`。
 
 低于 `OPENCODE_JEV_ROUTE_CONFIDENCE` 时：
 
 - plan strategy 降为 `direct`；
-- tier 保持当前模型；
+- tier 保持当前思考强度；
 - 降级原因写入决策日志。
 
 请求失败也按相同规则安全降级。路由是优化项，不是安全边界。
 
-### 4.2 模型切换保护
+### 4.2 思考强度切换保护
 
-模型配置使用 `provider:modelId`，只在第一个冒号处分割。路由切换前依次检查：
+档位不再对应具体模型，插件也不调用模型切换。路由切换前依次检查：
 
-1. 目标存在于 `client.provider.list()` 返回的模型目录；
-2. 当前上下文 token 数不超过候选模型的 `limit.context`（宿主能提供估算时）；
-3. 当前 prompt/分支含图片时，候选模型的 `modalities.input` 包含 `image`；
-4. 用户没有在插件上次设置模型后手动接管；
-5. provider 出现在 `provider.list().connected` 中，即鉴权可用。
+1. 映射得到的 `variant` 非空且不含空白，否则跳过并告警 `tier-variant`；
+2. 从 `client.provider.list()` 的模型目录里找到当前模型（按 `providerID` + `id` 匹配）；
+   如果目录中的当前模型声明了 `variants`，目标 `variant` 必须在其中，否则跳过并告警
+   `tier-variant:<provider>:<model>:<variant>`；目录没有描述 `variants` 时仍然写入，
+   由宿主/provider 决定是否生效。
 
-任一保护失败都保持当前模型并最多提示一次，不中断任务。切换本身只是改写
-`output.message.model`，不改变会话持久化的默认模型。
+任一保护失败都保持当前思考强度并最多提示一次，不中断任务。切换本身记录任务 `variant` 并改写
+`output.message.variant`，再由 `chat.params` 合并对应的选项片段；不改变会话持久化的默认模型，
+也不改变 `output.message.model`。通过 `client.session.prompt()` 注入的计划执行/纠正请求会在
+body 中携带 `variant`，同时 `chat.params` 也会按任务状态兜底应用。
 
 ### 4.3 只读计划阶段
 
@@ -177,7 +188,7 @@ Outcome 请求包含三题：
 纠正规则：
 
 - `finish`：清空任务状态并自然 settle；
-- `retry` / `replan` 且有预算：消费一次预算，用 `client.session.prompt()` 注入 `[jev correction …]` 并续跑；同时按 `OPENCODE_JEV_CORRECTION_ESCALATION`（默认开）把任务模型档位提升一档（`small → normal → strong`），不超过 `OPENCODE_JEV_CORRECTION_MAX_TIER`（默认 `strong`），并沿用手动接管、模型目录与鉴权保护；升级成功时纠正提示会附带说明，状态页脚和 `/jev stats` 的 tier 同步更新；
+- `retry` / `replan` 且有预算：消费一次预算，用 `client.session.prompt()` 注入 `[jev correction …]` 并续跑；同时按 `OPENCODE_JEV_CORRECTION_ESCALATION`（默认开）把任务思考强度档位提升一档（`small → normal → strong` 对应 `low → high → max`），不超过 `OPENCODE_JEV_CORRECTION_MAX_TIER`（默认 `strong`），并按 §4.2 检查当前模型是否支持目标 `variant`；升级成功时纠正提示会附带说明，纠正请求在 body 中携带升级后的 `variant`（模型保持不变），状态页脚和 `/jev stats` 的 tier 同步更新；
 - 预算耗尽：清空状态，并通过 `noReply` prompt 留下可见说明，不续跑；
 - planning 的 `finish`：推进到 executing，用执行指令续跑；
 - planning 的非明确成功：清空状态并通过 `noReply` prompt 说明未开始执行。
@@ -223,12 +234,12 @@ JEV allow/deny 与确定性规则；敏感输入不会进入 JEV，也不会被�
 
 V1 API 没有存储钩子，因此：
 
-- server 重启后不会恢复 corrections budget 和 `lastSetModelId`；
+- server 重启后不会恢复 corrections budget 和 `variant`；
 - planning/plan_only 的只读约束不依赖快照：每次 `tool.execute.before` 按当前阶段判断；
 - OpenCode 的 fork/分支由宿主管理；插件在新 session 上从空任务状态开始，
   不跨分支复制批准缓存。
 
-当前模型与插件记录的上次设置不一致时，视为用户手动接管；当前任务不再强制 tier 切换。
+`variant` 表示当前任务生效的思考强度；模型由用户和 OpenCode 自己选择，插件永远不会切换模型。
 
 ## 8. 数据披露与脱敏
 
@@ -304,7 +315,7 @@ decisions-<sanitized-session-id>.jsonl
 
 日志只记录决策种类、task id、问题、结构化答案/置信度、延迟、usage、最终生效动作、可选错误枚举和 outcome 的 `correctionPhase`。不记录原始 prompt、原始工具参数、响应体或密钥。
 
-非决策类告警（路由/档位低置信降级、模型目录/鉴权跳过、计划未交付、注入失败等）不打印到控制台，而是以纯文本追加到同目录的告警日志：每会话 `warnings-<sanitized-session-id>.log`，无会话的启动告警（如远程决策未配置）写入 `warnings.log`；同样强制 `0600` 权限，写入失败静默忽略。
+非决策类告警（路由/档位低置信降级、思考强度名称无效/当前模型 variants 不支持跳过、计划未交付、注入失败等）不打印到控制台，而是以纯文本追加到同目录的告警日志：每会话 `warnings-<sanitized-session-id>.log`，无会话的启动告警（如远程决策未配置）写入 `warnings.log`；同样强制 `0600` 权限，写入失败静默忽略。
 
 `decisionKind` 取值：`route`、`permission`、`outcome`、`tool_review`、`compaction`。扩展种类的 `effective` 约定：
 
@@ -320,16 +331,16 @@ decisions-<sanitized-session-id>.jsonl
 | `OPENCODE_JEV_API_KEY` | 必填 | 决策 API 凭据 |
 | `OPENCODE_JEV_MODEL` | `typesafe/jev-1.13` | 决策模型 |
 | `OPENCODE_JEV_TIMEOUT_MS` | `3000` | 整次请求总超时，1–60000 ms |
-| `OPENCODE_JEV_MODEL_SMALL` | 必填 | `provider:modelId` |
-| `OPENCODE_JEV_MODEL_NORMAL` | 必填 | `provider:modelId` |
-| `OPENCODE_JEV_MODEL_STRONG` | 必填 | `provider:modelId` |
+| `OPENCODE_JEV_VARIANT_SMALL` | `low` | `small` 档映射的思考强度（当前模型 variant 名称） |
+| `OPENCODE_JEV_VARIANT_NORMAL` | `high` | `normal` 档映射的思考强度 |
+| `OPENCODE_JEV_VARIANT_STRONG` | `max` | `strong` 档映射的思考强度 |
 | `OPENCODE_JEV_ROUTE_CONFIDENCE` | `0.8` | route/tier 置信阈值 |
 | `OPENCODE_JEV_PERMISSION_CONFIDENCE` | `0.9` | permission 置信阈值 |
 | `OPENCODE_JEV_OUTCOME_CONFIDENCE` | `0.8` | outcome 置信阈值 |
 | `OPENCODE_JEV_MAX_CORRECTIONS` | `2` | 任务共享预算，硬上限 2 |
 | `OPENCODE_JEV_OUTCOME_GIT_DIFF` | `false` | 是否发送 `git diff --stat` |
 | `OPENCODE_JEV_PLAN_AUTO_EXECUTE` | `true` | 计划通过后是否自动执行 |
-| `OPENCODE_JEV_CORRECTION_ESCALATION` | `true` | 纠正时是否自动提升模型档位 |
+| `OPENCODE_JEV_CORRECTION_ESCALATION` | `true` | 纠正时是否自动提升思考强度档位 |
 | `OPENCODE_JEV_CORRECTION_MAX_TIER` | `strong` | 自动升级的最高档位（`small`/`normal`/`strong`） |
 | `OPENCODE_JEV_LOG_DIR` | 平台状态目录 | 覆盖日志目录 |
 
@@ -346,7 +357,7 @@ decisions-<sanitized-session-id>.jsonl
 
 ### 13.1 纯单元测试
 
-覆盖响应 schema、路由降级、模型窗口/图片保护、状态恢复、证据脱敏、敏感命令检测、权限规则、预算、客户端超时/abort/重试、日志统计和日志权限。
+覆盖响应 schema、路由降级、思考强度 variant 保护、状态恢复、证据脱敏、敏感命令检测、权限规则、预算、客户端超时/abort/重试、日志统计和日志权限。
 
 ### 13.2 V1 插件接线测试
 

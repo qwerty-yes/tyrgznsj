@@ -17,7 +17,7 @@ describe("summarizeDecisions", () => {
 	it("classifies route, permission and outcome decisions from their effective strings", () => {
 		const entries: DecisionLogEntry[] = [
 			entry({ decisionKind: "route", effective: "direct, small", latencyMs: 100, usage: { input_tokens: 10, output_tokens: 5 } }),
-			entry({ decisionKind: "route", effective: "plan_only, normal (kept current model)", latencyMs: 200 }),
+			entry({ decisionKind: "route", effective: "plan_only, normal (kept current effort)", latencyMs: 200 }),
 			entry({ decisionKind: "route", effective: "plan_then_execute, strong", latencyMs: 300, usage: { input_tokens: 20 } }),
 			entry({ decisionKind: "route", effective: "direct, keep current model (remote decisions unavailable)" }),
 			entry({ decisionKind: "permission", effective: "allow (jev)" }),

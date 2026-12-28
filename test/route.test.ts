@@ -3,14 +3,13 @@ import type { JevDecideRequest, JevResponse } from "../src/client.ts"
 import { JevError } from "../src/client.ts"
 import type { JevConfig } from "../src/config.ts"
 import {
-	applyTierSwitch,
+	applyTierVariant,
 	decideRoute,
 	executionInstruction,
 	hasPlanEvidence,
 	planInstruction,
 	planNudgeMessage,
 	planPhaseTools,
-	toModelRef,
 } from "../src/route.ts"
 import { planStrategyQuestion, tierQuestion } from "../src/questions.ts"
 
@@ -19,11 +18,7 @@ const CONFIG: JevConfig = {
 	apiKey: "sk-secret-0123456789",
 	model: "typesafe/jev-1.13",
 	timeoutMs: 3000,
-	models: {
-		small: "acme:small-model",
-		normal: "acme:normal-model",
-		strong: "acme:strong-model",
-	},
+	variants: { small: "low", normal: "high", strong: "max" },
 	routeConfidence: 0.8,
 	permissionConfidence: 0.9,
 	outcomeConfidence: 0.8,
@@ -106,106 +101,48 @@ describe("decideRoute", () => {
 	})
 })
 
-type TierSwitchArgs = Parameters<typeof applyTierSwitch>[0]
+type TierVariantArgs = Parameters<typeof applyTierVariant>[0]
 
-function tierSwitchInput(overrides: Partial<TierSwitchArgs> = {}): TierSwitchArgs & { setModel: ReturnType<typeof vi.fn> } {
-	const setModel = vi.fn(async (_model: unknown) => true)
-	const base = {
-		targetRef: "acme:strong-model",
-		currentRef: "acme:normal-model",
-		lastSetModelId: "acme:normal-model" as string | undefined,
-		available: [
-			{ providerID: "acme", id: "normal-model" },
-			{ providerID: "acme", id: "strong-model" },
-		] as TierSwitchArgs["available"],
+function tierVariantInput(overrides: Partial<TierVariantArgs> = {}): TierVariantArgs & { setVariant: ReturnType<typeof vi.fn> } {
+	const setVariant = vi.fn((_variant: string) => {})
+	return {
+		variant: "max",
+		model: { providerID: "acme", id: "chat-model", variants: { low: {}, high: {}, max: {} } },
+		setVariant,
 		warn: vi.fn(),
-	}
-	return { setModel, ...base, ...overrides } as TierSwitchArgs & { setModel: ReturnType<typeof vi.fn> }
+		...overrides,
+	} as TierVariantArgs & { setVariant: ReturnType<typeof vi.fn> }
 }
 
-describe("applyTierSwitch", () => {
-	it("switches to the resolved model and reports the new ref", async () => {
-		const input = tierSwitchInput()
-		const result = await applyTierSwitch(input)
-		expect(result.switched).toBe(true)
-		expect(result.modelRef).toBe("acme:strong-model")
-		expect(input.setModel).toHaveBeenCalledTimes(1)
-		const model = input.setModel.mock.calls[0]![0] as { providerID: string; id: string }
-		expect(model.providerID).toBe("acme")
-		expect(model.id).toBe("strong-model")
+describe("applyTierVariant", () => {
+	it("applies the configured reasoning effort to the current model", () => {
+		const input = tierVariantInput()
+		const result = applyTierVariant(input)
+		expect(result).toEqual({ applied: true, variant: "max", skippedReason: undefined })
+		expect(input.setVariant).toHaveBeenCalledWith("max")
+		expect(input.warn).not.toHaveBeenCalled()
 	})
 
-	it("skips when the user manually changed the model since the last routing", async () => {
-		const input = tierSwitchInput({ currentRef: "acme:normal-model", lastSetModelId: "acme:strong-model" })
-		const result = await applyTierSwitch(input)
-		expect(result.switched).toBe(false)
-		expect(result.skippedReason).toBe("manual_override")
-		expect(input.setModel).not.toHaveBeenCalled()
+	it("applies the variant when the catalogue does not describe model variants", () => {
+		const input = tierVariantInput({ model: { providerID: "acme", id: "chat-model" } })
+		expect(applyTierVariant(input).applied).toBe(true)
+		expect(input.setVariant).toHaveBeenCalledWith("max")
 	})
 
-	it("does not treat a missing lastSetModelId as an override (first task)", async () => {
-		const input = tierSwitchInput({ lastSetModelId: undefined })
-		const result = await applyTierSwitch(input)
-		expect(result.switched).toBe(true)
-	})
-
-	it("skips with one warning when the model is not in the catalogue", async () => {
-		const input = tierSwitchInput({ targetRef: "acme:mystery-model" })
-		const result = await applyTierSwitch(input)
-		expect(result.skippedReason).toBe("unresolved_model")
+	it("skips with one warning when the current model does not support the variant", () => {
+		const input = tierVariantInput({
+			model: { providerID: "acme", id: "chat-model", variants: { low: {}, high: {} } },
+		})
+		const result = applyTierVariant(input)
+		expect(result.applied).toBe(false)
+		expect(result.skippedReason).toBe("variant_not_supported")
+		expect(input.setVariant).not.toHaveBeenCalled()
 		expect(input.warn).toHaveBeenCalledTimes(1)
-		expect(input.setModel).not.toHaveBeenCalled()
 	})
 
-	it("keeps the current model when setModel reports missing auth", async () => {
-		const input = tierSwitchInput({ setModel: vi.fn(async () => false) })
-		const result = await applyTierSwitch(input)
-		expect(result.skippedReason).toBe("auth_not_configured")
-		expect(input.warn).toHaveBeenCalledWith(expect.anything(), expect.stringContaining("authentication"))
-	})
-
-	it("no-ops but remembers the ref when already on the target model", async () => {
-		const input = tierSwitchInput({ currentRef: "acme:strong-model", lastSetModelId: "acme:normal-model" })
-		// currentRef equals lastSetModelId is required to pass the override check;
-		// with a manual change to exactly the target we still respect the user.
-		const overridden = await applyTierSwitch(input)
-		expect(overridden.skippedReason).toBe("manual_override")
-
-		const aligned = tierSwitchInput({ currentRef: "acme:strong-model", lastSetModelId: "acme:strong-model" })
-		const result = await applyTierSwitch(aligned)
-		expect(result.switched).toBe(true)
-		expect(result.modelRef).toBe("acme:strong-model")
-		expect(aligned.setModel).not.toHaveBeenCalled()
-	})
-
-	it("rejects malformed target refs", async () => {
-		const input = tierSwitchInput({ targetRef: "no-colon" })
-		const result = await applyTierSwitch(input)
-		expect(result.skippedReason).toBe("invalid_target_ref")
-	})
-
-	it("keeps the current model when the routed model context window is too small", async () => {
-		const input = tierSwitchInput({
-			contextTokens: 50_000,
-			available: [
-				{ providerID: "acme", id: "strong-model", limit: { context: 32_000 }, capabilities: { input: ["text"] } },
-			],
-		})
-		const result = await applyTierSwitch(input)
-		expect(result.skippedReason).toBe("context_too_large")
-		expect(input.setModel).not.toHaveBeenCalled()
-	})
-
-	it("keeps an image-capable model when the routed model is text-only", async () => {
-		const input = tierSwitchInput({
-			requiresImage: true,
-			available: [
-				{ providerID: "acme", id: "strong-model", limit: { context: 128_000 }, capabilities: { input: ["text"] } },
-			],
-		})
-		const result = await applyTierSwitch(input)
-		expect(result.skippedReason).toBe("image_not_supported")
-		expect(input.setModel).not.toHaveBeenCalled()
+	it("rejects empty or whitespace variants", () => {
+		expect(applyTierVariant(tierVariantInput({ variant: "  " })).skippedReason).toBe("invalid_variant")
+		expect(applyTierVariant(tierVariantInput({ variant: "lo w" })).skippedReason).toBe("invalid_variant")
 	})
 })
 
@@ -222,11 +159,6 @@ describe("plan phase tools and instructions", () => {
 		expect(executionInstruction()).toContain("full tool set is restored")
 	})
 
-	it("toModelRef joins provider and id", () => {
-		expect(toModelRef({ providerID: "openrouter", id: "google/gemini-2.5-pro" })).toBe(
-			"openrouter:google/gemini-2.5-pro",
-		)
-	})
 })
 
 describe("planning self-healing helpers", () => {

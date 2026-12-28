@@ -2,8 +2,8 @@
  * OpenCode Sentinel: JEV decision points for OpenCode (V1 plugin API, OpenCode 1.19.x).
  *
  * Six decision points, mapped onto OpenCode's V1 plugin hooks:
- *   1. route       — chat.message: plan_strategy + model tier, by rewriting
- *                    `output.message.model` for this run (no session-wide switch)
+ *   1. route       — chat.message: plan_strategy + tier, applying a
+ *                    reasoning-effort variant on the current model for this run
  *   2. plan phase  — chat.message: read-only instruction in `message.system` +
  *                    `message.tools`; enforced by tool.execute.before
  *   3. permission  — tool.execute.before: phase gate, hard denies, JEV verdicts
@@ -32,7 +32,7 @@ import { appendDecisionLog, appendWarningLog, readDecisionLog, type DecisionLogE
 import { judgeOutcome } from "./src/outcome.ts"
 import { adjudicate, BUILTIN_READ_TOOLS, isHardDenied, isSafeCommand } from "./src/permission.ts"
 import {
-	applyTierSwitch,
+	applyTierVariant,
 	decideRoute,
 	executionInstruction,
 	hasPlanEvidence,
@@ -85,8 +85,7 @@ const LOCAL_ALLOW_TOOLS: ReadonlySet<string> = new Set([
 
 interface ProviderModelInfo {
 	id: string
-	modalities?: { input?: readonly string[] }
-	limit?: { context?: number }
+	variants?: Record<string, unknown>
 }
 
 interface ProviderListInfo {
@@ -138,24 +137,8 @@ function textOfParts(parts: readonly Part[]): string {
 	return texts.join("\n").trim()
 }
 
-function partsRequireImage(parts: readonly Part[]): boolean {
-	for (const part of parts) {
-		if (part.type === "file" && typeof part.mime === "string" && part.mime.startsWith("image/")) return true
-	}
-	return false
-}
-
 function asTextPart(text: string): Part {
 	return { type: "text", text } as unknown as Part
-}
-
-/** Parse the stored `${provider}:${modelId}` back into a prompt model ref. */
-function modelRefOf(state: JevState): { providerID: string; modelID: string } | undefined {
-	const ref = state.lastSetModelId
-	if (ref === undefined) return undefined
-	const colon = ref.indexOf(":")
-	if (colon <= 0 || colon === ref.length - 1) return undefined
-	return { providerID: ref.slice(0, colon), modelID: ref.slice(colon + 1) }
 }
 
 function permissionTool(permission: OpenCodePermission): string {
@@ -363,30 +346,28 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 		if (tools !== undefined) output.message.tools = tools
 	}
 
-	/** Catalogue of configured models plus connected providers, from the host. */
-	async function providerModels(): Promise<{ available: ModelLike[]; connected: Set<string> }> {
+	/** Catalogue of configured models from the host, including reasoning-effort variants. */
+	async function providerModels(): Promise<ModelLike[]> {
 		const list = await resultData<ProviderListInfo>(client.provider.list())
 		const available: ModelLike[] = []
-		const connected = new Set(list?.connected ?? [])
 		if (list !== undefined) {
 			for (const provider of list.all) {
 				for (const model of Object.values(provider.models)) {
 					available.push({
 						providerID: provider.id,
 						id: model.id,
-						capabilities: { input: model.modalities?.input ?? ["text"] },
-						limit: { context: model.limit?.context },
+						...(model.variants !== undefined ? { variants: model.variants } : {}),
 					})
 				}
 			}
 		}
-		return { available, connected }
+		return available
 	}
 
 	/**
-	 * Outcome-driven corrections escalate the task's model tier by one step
-	 * (small→normal→strong), capped by OPENCODE_JEV_CORRECTION_MAX_TIER and
-	 * respecting manual-override / catalogue / auth guards.
+	 * Outcome-driven corrections escalate the task's reasoning effort tier by one
+	 * step (small→normal→strong), capped by OPENCODE_JEV_CORRECTION_MAX_TIER.
+	 * The model stays unchanged; only its variant is raised for the correction.
 	 */
 	async function escalateOnCorrection(
 		sessionID: string,
@@ -396,29 +377,34 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 		if (config === undefined || !config.correctionEscalation) return { state, escalated: false }
 		const nextTier = escalateTier(state.tier, config.correctionMaxTier)
 		if (nextTier === state.tier) return { state, escalated: false }
-		const { available, connected } = await providerModels()
-		const result = await applyTierSwitch({
-			targetRef: config.models[nextTier],
-			currentRef: currentRef ?? state.lastSetModelId,
-			lastSetModelId: state.lastSetModelId,
-			available,
-			setModel: async (model) => connected.has(model.providerID),
+		const available = await providerModels()
+		const colon = currentRef?.indexOf(":") ?? -1
+		const currentModel =
+			colon > 0 && currentRef !== undefined
+				? available.find((m) => m.providerID === currentRef.slice(0, colon) && m.id === currentRef.slice(colon + 1))
+				: undefined
+		let next = state
+		const result = applyTierVariant({
+			variant: config.variants[nextTier],
+			model: currentModel,
+			setVariant: (value) => {
+				next = withEscalatedTier(state, nextTier, value)
+			},
 			warn: (key, message) => warnOnce(sessionID, key, message),
 		})
-		if (!result.switched || result.modelRef === undefined) return { state, escalated: false }
-		return { state: withEscalatedTier(state, nextTier, result.modelRef), escalated: true }
+		if (!result.applied || result.variant === undefined) return { state, escalated: false }
+		return { state: next, escalated: true }
 	}
 
-	/** Continue the session with a plugin prompt, on the task's routed model. */
+	/** Continue the session with a plugin prompt using the task's reasoning effort. */
 	async function injectPrompt(sessionID: string, text: string, state: JevState): Promise<boolean> {
-		const model = modelRefOf(state)
 		try {
 			const result = await client.session.prompt({
 				path: { id: sessionID },
 				body: {
-					...(model !== undefined ? { model } : {}),
+					...(state.variant !== undefined ? { variant: state.variant } : {}),
 					parts: [{ type: "text", text }],
-				},
+				} as any,
 			})
 			if (result.error !== undefined && result.error !== null) {
 				logWarning(sessionID, `failed to continue the session: ${String(result.error)}`)
@@ -638,11 +624,11 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 				if (escalation.escalated) {
 					recordDemo(
 						entry,
-						`模型档位 → ${next.tier}：纠正时自动升级（${state.tier} → ${next.tier}），切换为 ${next.lastSetModelId ?? config.models[next.tier]}`,
+						`模型档位 → ${next.tier}：纠正时自动升级（${state.tier} → ${next.tier}），思考强度提升为 ${next.variant ?? config.variants[next.tier]}`,
 					)
 				}
 				const correctionPrompt = escalation.escalated
-					? `${verdict.message}\nModel tier was escalated from ${state.tier} to ${next.tier} for this correction.`
+					? `${verdict.message}\nModel tier was escalated from ${state.tier} to ${next.tier} for this correction (reasoning effort: ${next.variant ?? config.variants[next.tier]}).`
 					: verdict.message
 				if (!(await injectPrompt(sessionID, correctionPrompt, next))) {
 					entry.task = undefined
@@ -701,18 +687,19 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 			// A new task starts with a fresh demo transcript.
 			entry.demoEvents = []
 
-			let state = createTaskState(text, previous?.tier ?? "normal", previous?.lastSetModelId)
+			const incoming = input.model ?? output.message.model
+			const currentVariant = input.variant ?? (output.message as { variant?: string }).variant
+			let state = createTaskState(text, previous?.tier ?? "normal", currentVariant)
 			let routeLogged = false
 
 			if (config !== undefined && jev !== undefined) {
 				const decision = await decideRoute(jev.decide, config, text, previous?.tier ?? "normal")
 				state.tier = decision.tier
-				state.lastSetModelId = previous?.lastSetModelId
 				logDecision(sessionID, {
 					decisionKind: "route",
 					taskId: state.taskId,
 					questions: ["plan_strategy", "tier"],
-					effective: `${decision.planStrategy}, ${decision.switchTier ? decision.tier : `${decision.tier} (kept current model)`}`,
+					effective: `${decision.planStrategy}, ${decision.switchTier ? decision.tier : `${decision.tier} (kept current effort)`}`,
 					...(decision.errorReason !== undefined ? { error: decision.errorReason } : {}),
 					...(decision.latencyMs !== undefined ? { latencyMs: decision.latencyMs } : {}),
 					...(decision.usage !== undefined ? { usage: decision.usage } : {}),
@@ -722,7 +709,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 
 				if (decision.errorReason !== undefined) {
 					recordDemo(entry, `规划策略 → direct（JEV 不可用：${decision.errorReason}，降级）：直接执行`)
-					recordDemo(entry, "模型档位 → 保持当前模型（JEV 不可用，降级）")
+					recordDemo(entry, "模型档位 → 保持当前模型与思考强度（JEV 不可用，降级）")
 				} else {
 					const planDegraded = decision.degradations.some((note) => note.startsWith("plan_strategy"))
 					const tierDegraded = decision.degradations.some((note) => note.startsWith("tier"))
@@ -740,39 +727,40 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 					)
 
 					if (decision.switchTier) {
-						const { available, connected } = await providerModels()
-						const incoming = input.model ?? output.message.model
-						const currentRef = incoming !== undefined ? `${incoming.providerID}:${incoming.modelID}` : undefined
-						const result = await applyTierSwitch({
-							targetRef: config.models[decision.tier],
-							currentRef,
-							lastSetModelId: previous?.lastSetModelId,
-							available,
-							requiresImage: partsRequireImage(output.parts),
-							setModel: async (model) => {
-								if (!connected.has(model.providerID)) return false
-								output.message.model = { providerID: model.providerID, modelID: model.id }
-								return true
+						const targetVariant = config.variants[decision.tier]
+						const available = await providerModels()
+						const currentModel =
+							incoming === undefined
+								? undefined
+								: available.find((model) => model.providerID === incoming.providerID && model.id === incoming.modelID)
+						const result = applyTierVariant({
+							variant: targetVariant,
+							model: currentModel,
+							setVariant: (variant) => {
+								;(output.message as { variant?: string }).variant = variant
 							},
 							warn: (key, message) => warnOnce(sessionID, key, message),
 						})
-						if (result.switched && result.modelRef !== undefined) {
-							state.lastSetModelId = result.modelRef
-							const modelAction = currentRef === result.modelRef ? `保持 ${result.modelRef}` : `切换到 ${result.modelRef}`
+						if (result.applied && result.variant !== undefined) {
+							state.variant = result.variant
+							const effortAction =
+								currentVariant === result.variant
+									? `保持当前思考强度 ${result.variant}`
+									: `切换为思考强度 ${result.variant}`
 							recordDemo(
 								entry,
-								`模型档位 → ${decision.tier}${formatConfidence(decision.tierConfidence)}：${modelAction}`,
+								`模型档位 → ${decision.tier}${formatConfidence(decision.tierConfidence)}：${effortAction}`,
 							)
 						} else {
 							recordDemo(
 								entry,
-								`模型档位 → ${decision.tier}${formatConfidence(decision.tierConfidence)}：未切换（${describeSkipReason(result.skippedReason)}），保持当前模型`,
+								`模型档位 → ${decision.tier}${formatConfidence(decision.tierConfidence)}：未应用思考强度 ${targetVariant}（${describeSkipReason(result.skippedReason)}），保持当前思考强度`,
 							)
 						}
 					} else {
 						recordDemo(
 							entry,
-							`模型档位 → 保持当前模型（JEV 建议 ${decision.tier}${formatConfidence(decision.tierConfidence)}${
+							`模型档位 → 保持当前思考强度（JEV 建议 ${decision.tier}${formatConfidence(decision.tierConfidence)}${
 								tierDegraded ? "，置信不足" : ""
 							}）`,
 						)
@@ -789,7 +777,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 					decisionKind: "route",
 					taskId: state.taskId,
 					questions: ["plan_strategy", "tier"],
-					effective: "direct, keep current model (remote decisions unavailable)",
+					effective: "direct, keep current reasoning effort (remote decisions unavailable)",
 				})
 			}
 
@@ -797,6 +785,23 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 			entry.approvedActions = []
 
 			await applyPlanInstructions(state, output)
+		},
+
+		// Apply the task's reasoning-effort variant to the actual model request.
+		// OpenCode does not derive chat.params.options from output.message.variant,
+		// so the variant's option fragment must be merged here.
+		async "chat.params"(input, output) {
+			const entry = sessions.get(input.sessionID)
+			if (entry === undefined || entry.off || entry.task?.variant === undefined) return
+			const variant = entry.task.variant
+			const variants = (input.model as { variants?: Record<string, Record<string, unknown>> }).variants
+			if (variants === undefined) {
+				output.options.reasoningEffort = variant
+				return
+			}
+			const fragment = variants[variant]
+			if (fragment === undefined) return
+			Object.assign(output.options, fragment)
 		},
 
 		// ── Decision 3a: defensive status hook (not invoked on 1.19.x) ───────

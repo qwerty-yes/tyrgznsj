@@ -49,9 +49,9 @@
 
 ## 2. 模型档位（tier）
 
-- 目标：触发 `small` 档位并切换到对应模型
-- 验证状态：待验证
-- 验证建议：新开一个会话，先把模型手动切到 DeepSeek V4 Pro（`strong`），再执行 `/jev demo on`，这样能看到实际降档效果；如果当前已经是 Flash，演示块仍会显示档位判定为 `small`，只是模型引用不变。
+- 目标：触发 `small` 档位并把当前模型的思考强度切到 `low`（模型保持不变）
+- 验证状态：待验证（隔离环境真实 E2E 已确认：先由 `chat.message` 记录 `variant`，再由 `chat.params` 把 variant 选项合并进模型请求，请求体包含 `reasoning_effort` 且模型仍为 `deepseek-flash`）
+- 验证建议：先执行 `/jev demo on`，并在 OpenCode 里对任意 DeepSeek 模型开一个新会话；档位只改这一轮的 `variant`，不会切换模型。
 - 提示词：
 
 ```text
@@ -62,15 +62,15 @@
 
 ```text
 - 规划策略 → direct（置信 x）：直接执行
-- 模型档位 → small（置信 x）：切换到 deepseek:deepseek-flash
+- 模型档位 → small（置信 x）：切换为思考强度 low
 ```
 
-- 预期其他现象：助手快速给出排序结果，不调用工具；`/jev stats` 的 `routes` 中 `small` 计数 +1。若档位置信度低于 0.8，会显示 `保持当前模型（JEV 建议 ...，置信不足）`，不会切换模型。
+- 预期其他现象：助手快速给出排序结果，不调用工具；请求仍发给当前模型，但 `reasoning_effort` 为 `low`；`/jev stats` 的 `routes` 中 `small` 计数 +1。若档位置信度低于 0.8，会显示 `模型档位 → 保持当前思考强度（JEV 建议 ...，置信不足）`，不会改思考强度；若当前模型目录不支持该 variant，会显示 `未应用思考强度 low（当前模型不支持该思考强度），保持当前思考强度` 并写告警日志。
 
 **升档提示词（`small`/`normal` → `strong`）：**
 
-- 使用前提：当前会话模型为 DeepSeek V4 Flash（默认配置下 `small`/`normal` 档都是 Flash）；如果当前已经是 V4 Pro，模型引用不变，但仍会显示判定为 `strong`。
-- 目标：触发 `strong` 档位并切换到 DeepSeek V4 Pro
+- 使用前提：当前模型目录提供 `low` / `high` / `max` variants（DeepSeek Flash 与 V4 Pro 均提供）；档位只改思考强度，模型保持不变。
+- 目标：触发 `strong` 档位并把当前模型的思考强度切到 `max`
 - 提示词：
 
 ```text
@@ -81,7 +81,7 @@
 
 ```text
 - 规划策略 → plan_only（置信 x）：进入只读计划阶段（禁止修改）
-- 模型档位 → strong（置信 x）：切换到 deepseek:deepseek-v4-pro
+- 模型档位 → strong（置信 x）：切换为思考强度 max
 - 结果校验 → settle (finish)（action 置信 y）：任务完成
 ```
 
@@ -101,7 +101,7 @@
 
 ```text
 - 规划策略 → direct（置信 x）：直接执行
-- 模型档位 → small（置信 x）：切换到 deepseek:deepseek-flash
+- 模型档位 → small（置信 x）：切换为思考强度 low
 - 工具权限 → bash：allow (jev)（置信 x），放行执行
 - 结果校验 → settle (finish)（action 置信 y）：任务完成
 ```
@@ -125,7 +125,7 @@
 
 ```text
 - 规划策略 → direct（置信 x）：直接执行
-- 模型档位 → small（置信 x）：保持/切换到 deepseek:deepseek-flash
+- 模型档位 → small（置信 x）：切换为思考强度 low（或保持当前思考强度 low）
 - 工具权限 → bash：ask (human)（置信 x），未自动放行，交由 OpenCode 权限处理
 - 工具结果复核 → bash：continue（置信 1.00），输出无需干预，不追加指引
 - 结果校验 → settle (confidence ...; settling without correction)（action 置信 x）：置信不足，直接收尾（不纠正）

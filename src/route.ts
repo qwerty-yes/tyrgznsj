@@ -1,9 +1,9 @@
 /**
- * Decisions ① + ② — plan_strategy and model tier (docs/design.md §4.1).
+ * Decisions ① + ② — plan_strategy and reasoning effort tier (docs/design.md §4.1).
  *
  * One JEV request asks both questions when a user prompt is admitted. Tier
- * switching guards (manual override, catalogue resolution, context window,
- * image input, provider auth) warn once and skip, never throw.
+ * mapping stays on the current model and applies a reasoning-effort variant;
+ * unsupported variants warn once and skip, never throw.
  */
 
 import type { JevClient, JevDecideRequest, JevResponse, JevUsage } from "./client.ts"
@@ -14,7 +14,7 @@ import { planStrategyQuestion, tierQuestion, type PlanStrategy, type Tier } from
 
 export interface RouteDecision {
 	planStrategy: PlanStrategy
-	/** Tier the router selected; only switched when `switchTier` is true. */
+	/** Tier the router selected; its variant is only applied when `switchTier` is true. */
 	tier: Tier
 	switchTier: boolean
 	planConfidence: number | undefined
@@ -30,7 +30,7 @@ export interface RouteDecision {
 
 /**
  * Ask plan_strategy + tier in one request. Never throws: routing failure
- * degrades to direct + keep-current-model (routing is an optimization, not a
+ * degrades to direct + keep-current-effort (routing is an optimization, not a
  * gate — fail-closed applies to permissions only).
  */
 export async function decideRoute(
@@ -55,7 +55,7 @@ export async function decideRoute(
 			switchTier: false,
 			planConfidence: undefined,
 			tierConfidence: undefined,
-			degradations: [`route request failed (${reason}); defaulting to direct, keeping current model`],
+			degradations: [`route request failed (${reason}); defaulting to direct, keeping current reasoning effort`],
 			errorReason: String(reason),
 			latencyMs: undefined,
 			usage: undefined,
@@ -89,111 +89,61 @@ export async function decideRoute(
 		tierConfidence = tierAnswer.confidence
 	} else if (tierAnswer?.type === "choice") {
 		tierConfidence = tierAnswer.confidence
-		degradations.push(`tier confidence ${tierAnswer.confidence.toFixed(2)} < ${config.routeConfidence}; keeping current model`)
+		degradations.push(`tier confidence ${tierAnswer.confidence.toFixed(2)} < ${config.routeConfidence}; keeping current reasoning effort`)
 	} else {
-		degradations.push("tier answer missing; keeping current model")
+		degradations.push("tier answer missing; keeping current reasoning effort")
 	}
 
 	return { planStrategy, tier, switchTier, planConfidence, tierConfidence, degradations, errorReason: undefined, latencyMs: response.latencyMs, usage: response.usage }
 }
 
-export type ModelRef = `${string}:${string}`
-
-/** Structural subset of OpenCode's Model.Info that routing needs. */
+/** Structural subset of OpenCode's model metadata that effort routing needs. */
 export interface ModelLike {
 	readonly providerID: string
 	readonly id: string
-	readonly capabilities?: { readonly input?: readonly string[] }
-	readonly limit?: { readonly context?: number }
+	readonly variants?: Readonly<Record<string, unknown>>
 }
 
-export function toModelRef(model: { providerID: string; id: string }): ModelRef {
-	return `${model.providerID}:${model.id}`
-}
-
-export interface TierSwitchInput {
-	/** Configured target, `provider:modelId`. */
-	targetRef: string
-	/** `${provider}:${id}` of the currently selected model, if any. */
-	currentRef: string | undefined
-	/** Model the router set last (may be from a previous task in this session). */
-	lastSetModelId: string | undefined
-	available: readonly ModelLike[]
-	/** Estimated tokens in the current transcript, when OpenCode can provide it. */
-	contextTokens?: number
-	/** Whether the current prompt or transcript contains image input. */
-	requiresImage?: boolean
-	/** Returns false when the provider has no configured authentication. */
-	setModel: (model: ModelLike) => Promise<boolean>
+export interface TierVariantInput {
+	/** Configured reasoning-effort variant, e.g. `low`, `high`, `max`. */
+	variant: string
+	/** Resolved metadata for the current model, when the catalogue is available. */
+	model: ModelLike | undefined
+	/** Applies the variant to the message or prompt being created. */
+	setVariant: (variant: string) => void
 	/** Deduplicated warning callback; the plugin makes it warn-once. */
 	warn: (key: string, message: string) => void
 }
 
-export interface TierSwitchResult {
-	/** True when the target model is (already) the routing choice for this task. */
-	switched: boolean
-	/** New `${provider}:${id}` to remember when `switched` is true. */
-	modelRef: ModelRef | undefined
+export interface TierVariantResult {
+	applied: boolean
+	variant: string | undefined
 	skippedReason: string | undefined
 }
 
 /**
- * Switch the session model to the routed tier with all guards from the design:
- * manual-override detection, catalogue resolution, context window, image
- * input, and provider auth. Guards skip with a warning; they never throw.
+ * Apply the routed reasoning-effort variant to the current model. The model
+ * itself is never changed; unsupported variants skip with a warning instead of
+ * passing an unknown variant to OpenCode.
  */
-export async function applyTierSwitch(input: TierSwitchInput): Promise<TierSwitchResult> {
-	const colon = input.targetRef.indexOf(":")
-	if (colon <= 0 || colon === input.targetRef.length - 1) {
-		input.warn("tier-parse", "jev: tier model reference is not in provider:modelId form; skipping model switch")
-		return { switched: false, modelRef: undefined, skippedReason: "invalid_target_ref" }
-	}
-	const provider = input.targetRef.slice(0, colon)
-	const modelId = input.targetRef.slice(colon + 1)
-
-	// The user changed the model since our last routing decision: they keep
-	// control; this task skips tier switching entirely.
-	if (input.lastSetModelId !== undefined && input.currentRef !== undefined && input.currentRef !== input.lastSetModelId) {
-		return { switched: false, modelRef: undefined, skippedReason: "manual_override" }
+export function applyTierVariant(input: TierVariantInput): TierVariantResult {
+	const variant = input.variant.trim()
+	if (variant === "" || /\s/.test(variant)) {
+		input.warn("tier-variant", "jev: reasoning effort variant is empty or invalid; keeping current reasoning effort")
+		return { applied: false, variant: undefined, skippedReason: "invalid_variant" }
 	}
 
-	const model = input.available.find((m) => m.providerID === provider && m.id === modelId)
-	if (model === undefined) {
+	const model = input.model
+	if (model?.variants !== undefined && !Object.prototype.hasOwnProperty.call(model.variants, variant)) {
 		input.warn(
-			`tier-resolve:${input.targetRef}`,
-			`jev: tier model cannot be resolved from the available catalogue; skipping model switch`,
+			`tier-variant:${model.providerID}:${model.id}:${variant}`,
+			`jev: model ${model.providerID}/${model.id} does not support reasoning effort variant ${variant}; keeping current reasoning effort`,
 		)
-		return { switched: false, modelRef: undefined, skippedReason: "unresolved_model" }
+		return { applied: false, variant: undefined, skippedReason: "variant_not_supported" }
 	}
 
-	const contextWindow = model.limit?.context
-	if (input.contextTokens !== undefined && contextWindow !== undefined && input.contextTokens > contextWindow) {
-		input.warn(
-			`tier-context:${input.targetRef}`,
-			"jev: current context exceeds the tier model context window; keeping current model",
-		)
-		return { switched: false, modelRef: undefined, skippedReason: "context_too_large" }
-	}
-	if (input.requiresImage === true && !(model.capabilities?.input ?? []).includes("image")) {
-		input.warn(
-			`tier-image:${input.targetRef}`,
-			"jev: current context contains images but the tier model is text-only; keeping current model",
-		)
-		return { switched: false, modelRef: undefined, skippedReason: "image_not_supported" }
-	}
-
-	const targetRef = toModelRef(model)
-	if (input.currentRef === targetRef) {
-		// Already on the routed model; remember it for override detection.
-		return { switched: true, modelRef: targetRef, skippedReason: undefined }
-	}
-
-	const ok = await input.setModel(model)
-	if (!ok) {
-		input.warn(`tier-auth:${targetRef}`, "jev: provider authentication is not configured for the tier model; keeping current model")
-		return { switched: false, modelRef: undefined, skippedReason: "auth_not_configured" }
-	}
-	return { switched: true, modelRef: targetRef, skippedReason: undefined }
+	input.setVariant(variant)
+	return { applied: true, variant, skippedReason: undefined }
 }
 
 /** Shell-style tools whose command is gated by the read-only allowlist. */
