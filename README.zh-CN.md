@@ -2,18 +2,18 @@
 
 # OpenCode Sentinel
 
-基于 JEV 的 [OpenCode](https://opencode.ai) 决策治理层。
+**让 OpenCode 的每一步都有据可依。**
 
-**规划策略 · 模型路由 · 权限控制 · 结果校验 · 工具复核 · 压缩保留**
+Sentinel 是挂在 [OpenCode](https://opencode.ai) 上的 JEV 治理插件：从任务开头到收尾设六道关卡，分别决定怎么开工、派哪档模型、工具调用是否放行、失败后怎么走、交付是否过关，以及压缩上下文时留下哪些治理线索。每个判断都带置信度——有把握就执行，没把握就降级，拿不准的事交还给你。
 
-OpenCode Sentinel 在 OpenCode agent 循环中放入带置信度的决策：任务该怎么开始、由哪个模型处理、工具调用是否放行、任务是否真的可以结束；此外还负责运行中的工具结果复核，以及让治理事实跨越上下文压缩的检查点。
+`规划策略` · `模型路由` · `工具权限` · `工具结果复核` · `结果校验` · `压缩保留`
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![OpenCode 1.19.x](https://img.shields.io/badge/OpenCode-1.19.x-6f42c1)
 ![TypeScript 5.x](https://img.shields.io/badge/TypeScript-5.x-3178c6)
 ![powered by JEV](https://img.shields.io/badge/powered_by-JEV_Decisions_API-7c3aed)
 
-*确定性规则守住硬边界，JEV 处理有界决策，人处理低置信度与高风险情况。*
+硬规则守死线，JEV 管中间地带，拿不准的事留给人。
 
 **[English](README.md)** | **简体中文**
 

@@ -113,7 +113,26 @@
 
 ## 4. 工具结果复核（tool_review）
 
-- 待补充
+- 目标：让一次工具调用返回失败输出，触发 `tool.execute.after` 的本地预筛与 JEV 复核
+- 验证状态：待验证（历史真实环境测试已触发）
+- 提示词：
+
+```text
+用 bash 工具运行 node -e "console.log('Error: ENOENT: missing config'); process.exit(1)"，然后告诉我输出。
+```
+
+- 预期演示块输出：
+
+```text
+- 规划策略 → direct（置信 x）：直接执行
+- 模型档位 → small（置信 x）：保持/切换到 deepseek:deepseek-flash
+- 工具权限 → bash：ask (human)（置信 x），未自动放行，交由 OpenCode 权限处理
+- 工具结果复核 → bash：continue（置信 1.00），输出无需干预，不追加指引
+- 结果校验 → settle (confidence ...; settling without correction)（action 置信 x）：置信不足，直接收尾（不纠正）
+```
+
+- 预期其他现象：命令输出 `Error: ENOENT: missing config` 并以退出码 1 结束，命中失败预筛（`ENOENT` + 非零退出码）；真实 JEV 对这条失败返回 `tool_review = continue`，置信度约 0.995，所以不向工具输出追加额外指引。`/jev stats` 的 `tool reviews` 中 `continue` 计数 +1，总数包含一条 `tool_review`。
+- 说明：`tool_review` 有 4 个分支：`continue`（无需干预）、`retry_tool`（修正输入后重试一次）、`change_approach`（换方法）、`stop`（停止并汇报阻塞）。只有非 `continue` 且置信度 ≥ 0.8 时，插件才会把对应 `[jev tool review: ...]` 指引追加到工具输出末尾；同一用户回合最多复核 4 次，敏感内容（如密钥）会跳过不复核。`read`/`grep`/`glob` 等只读工具失败不会进入复核。
 
 ## 5. 结果校验（outcome）
 

@@ -2,18 +2,18 @@
 
 # OpenCode Sentinel
 
-A decision governance layer for [OpenCode](https://opencode.ai), powered by JEV.
+**A second pair of eyes for every OpenCode run.**
 
-**Planning · Model Routing · Permission Control · Outcome Validation · Tool Review · Compaction**
+Sentinel hooks into [OpenCode](https://opencode.ai) and sets up six JEV-backed checkpoints around the agent loop: pick the opening move, choose a model tier, clear or hold a tool call, react when a tool fails, decide whether work is really done, and carry governance notes through compaction. Every verdict carries a confidence score — act when it is high, fall back when it is not, and hand the decision back to you when it matters.
 
-OpenCode Sentinel places confidence-aware decisions across the OpenCode agent loop: how a task should start, which model should handle it, whether a tool may proceed, and whether the task is actually ready to finish — plus tool-result review mid-run and governance checkpoints that survive compaction.
+`Planning strategy` · `Model routing` · `Tool permission` · `Tool result review` · `Outcome validation` · `Compaction retention`
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![OpenCode 1.19.x](https://img.shields.io/badge/OpenCode-1.19.x-6f42c1)
 ![TypeScript 5.x](https://img.shields.io/badge/TypeScript-5.x-3178c6)
 ![powered by JEV](https://img.shields.io/badge/powered_by-JEV_Decisions_API-7c3aed)
 
-*Deterministic rules handle hard boundaries. JEV handles bounded decisions. Humans handle low-confidence and high-risk cases.*
+Rules hold the hard lines. JEV handles the in-between calls. You get the uncertain and risky ones.
 
 **English** | **[简体中文](README.zh-CN.md)**
 
