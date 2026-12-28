@@ -39,6 +39,26 @@ export function decisionLogFilename(sessionId: string): string {
 	return `decisions-${safe}.jsonl`
 }
 
+/** Plain-text warning log: one file per session, or a shared file for boot notices. */
+export function warningLogFilename(sessionId?: string): string {
+	if (sessionId === undefined) return "warnings.log"
+	const safe = sessionId.replace(/[^A-Za-z0-9._-]/g, "_") || "session"
+	return `warnings-${safe}.log`
+}
+
+export async function appendWarningLog(
+	logDir: string,
+	sessionId: string | undefined,
+	timestamp: string,
+	message: string,
+): Promise<void> {
+	await mkdir(logDir, { recursive: true, mode: 0o700 })
+	await chmod(logDir, 0o700)
+	const path = join(logDir, warningLogFilename(sessionId))
+	await appendFile(path, `${timestamp} [jev] ${message}\n`, { encoding: "utf8", mode: 0o600 })
+	await chmod(path, 0o600)
+}
+
 export async function appendDecisionLog(logDir: string, sessionId: string, entry: DecisionLogEntry): Promise<void> {
 	await mkdir(logDir, { recursive: true, mode: 0o700 })
 	await chmod(logDir, 0o700)

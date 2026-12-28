@@ -123,7 +123,7 @@ export OPENCODE_JEV_MODEL_STRONG="deepseek:deepseek-flash"
 
 ## 与 OpenCode V1 的对应关系
 
-- **路由** — `chat.message` 在用户消息落库前调用 JEV，并改写 `output.message.model`，档位只作用于这一轮，不做会话级切换。遇到手动换模型、模型不在目录中、上下文超出窗口、模型不支持图片、provider 未鉴权等情况会保留当前模型并只警告一次。
+- **路由** — `chat.message` 在用户消息落库前调用 JEV，并改写 `output.message.model`，档位只作用于这一轮，不做会话级切换。遇到手动换模型、模型不在目录中、上下文超出窗口、模型不支持图片、provider 未鉴权、置信度不足等情况会保留当前模型，并把一次性的告警写入日志目录的 `warnings-<session>.log`（不打印到输入框）。
 - **规划阶段** — 只读指令追加到 `output.message.system`（OpenCode 会把 `message.system` 拼进请求的 system prompt），同时把非只读工具写进 `output.message.tools` 标记为禁用。`tool.execute.before` 用完整参数执行同一道门；shell 命令必须命中只读白名单。被拦下的调用会带上指引（让模型先以 `Plan:` 标题输出文字计划）；若规划阶段的一轮结束时没有任何计划证据，插件会按纠正预算把模型拉回只读计划指令，而不是直接判失败；预算耗尽则停下并留下 `[jev]` 说明。
 - **统计** — `/jev stats` 聚合本会话的 JSONL 决策日志：路由分布与档位跳过次数、权限 allow/ask/block 次数、结果判定的 finish/纠正/预算耗尽（按阶段拆分），存在任务切换、工具复核或压缩检查点时还会给出对应计数与明细，以及 JEV 调用次数、平均/最大延迟和 token 用量。它直接读取日志文件，因此重启前的决策也计入。
 - **权限** — `tool.execute.before` 在工具自己的权限请求之前运行：阶段门、确定性硬拒绝、JEV 裁决都在这里完成。JEV `allow` 放行（若用户配置了原生提示，仍会提示）；`deny` 直接抛错阻断；`ask` 交给 OpenCode 原生权限提示。`permission.ask` 钩子也实现了，用于会触发它的其他 V1 版本，但 OpenCode 1.19.x 不会触发。

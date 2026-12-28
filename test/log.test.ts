@@ -2,7 +2,13 @@ import { appendFile, mkdtemp, readFile, rm, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
-import { appendDecisionLog, decisionLogFilename, readDecisionLog } from "../src/log.ts"
+import {
+	appendDecisionLog,
+	appendWarningLog,
+	decisionLogFilename,
+	readDecisionLog,
+	warningLogFilename,
+} from "../src/log.ts"
 
 const tempDirs: string[] = []
 
@@ -16,6 +22,20 @@ async function tempDir(): Promise<string> {
 	tempDirs.push(dir)
 	return dir
 }
+
+describe("appendWarningLog", () => {
+	it("writes per-session and boot warnings as plain-text lines", async () => {
+		const logDir = await tempDir()
+		await appendWarningLog(logDir, "session/1", "2026-10-07T00:00:00.000Z", "tier confidence 0.50 < 0.8")
+		await appendWarningLog(logDir, undefined, "2026-10-07T00:00:01.000Z", "remote decisions disabled")
+		expect(await readFile(join(logDir, warningLogFilename("session/1")), "utf8")).toBe(
+			"2026-10-07T00:00:00.000Z [jev] tier confidence 0.50 < 0.8\n",
+		)
+		expect(await readFile(join(logDir, warningLogFilename()), "utf8")).toBe(
+			"2026-10-07T00:00:01.000Z [jev] remote decisions disabled\n",
+		)
+	})
+})
 
 describe("appendDecisionLog", () => {
 	it("appends one JSON line per decision and creates the directory", async () => {

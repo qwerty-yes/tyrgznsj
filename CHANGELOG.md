@@ -47,6 +47,10 @@
   via a `noReply` prompt listing the decision points the task triggered, their
   confidence and effects (route, tier, task switch, permission, tool review,
   compaction, outcome/correction/escalation). It never alters governance.
+- Plugin warnings (low-confidence route/tier fallbacks, model guards, injection
+  failures) are written to `warnings-<session>.log` / `warnings.log` in the log
+  directory instead of `console.warn`, so OpenCode no longer overlays them on
+  the prompt input box.
 - Per-session JSONL decision logs with redaction and restricted permissions.
 - Subagent sessions (with `parentID`) are not governed.
 - Unit tests for the pure decision modules, V1 plugin wiring tests, and a

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -1037,6 +1037,25 @@ describe("OpenCode V1 plugin wiring", () => {
 		const toggleOff = { parts: [] as any[] }
 		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "demo" }, toggleOff)
 		expect(toggleOff.parts[0].text).toContain("demo mode: off")
+	})
+
+	it("writes route warnings to the warning log instead of the console", async () => {
+		enableJev()
+		stubFetch([routeAnswers("direct", "normal", 0.5)])
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+		try {
+			const { hooks } = await setup()
+			await hooks["chat.message"]({ sessionID: "s1" }, userMessage("fix the bug"))
+			const path = join(logDir, "warnings-s1.log")
+			await vi.waitFor(() => {
+				const text = existsSync(path) ? readFileSync(path, "utf8") : ""
+				expect(text).toContain("[jev] plan_strategy confidence 0.50 < 0.8; defaulting to direct")
+				expect(text).toContain("[jev] tier confidence 0.50 < 0.8; keeping current model")
+			})
+			expect(warn).not.toHaveBeenCalled()
+		} finally {
+			warn.mockRestore()
+		}
 	})
 
 	it("includes a cancel switch decision in the demo summary after the next idle", async () => {

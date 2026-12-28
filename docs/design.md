@@ -305,6 +305,8 @@ decisions-<sanitized-session-id>.jsonl
 
 日志只记录决策种类、task id、问题、结构化答案/置信度、延迟、usage、最终生效动作、可选错误枚举和 outcome 的 `correctionPhase`。不记录原始 prompt、原始工具参数、响应体或密钥。
 
+非决策类告警（路由/档位低置信降级、模型目录/鉴权跳过、计划未交付、注入失败等）不打印到控制台，而是以纯文本追加到同目录的告警日志：每会话 `warnings-<sanitized-session-id>.log`，无会话的启动告警（如远程决策未配置）写入 `warnings.log`；同样强制 `0600` 权限，写入失败静默忽略。
+
 `decisionKind` 取值：`route`、`permission`、`outcome`、`switch`、`tool_review`、`compaction`。扩展种类的 `effective` 约定：
 
 - `switch`：`continue_task` / `new_task` / `cancel_task`，降级时追加 ` (degraded: <reason>)`；

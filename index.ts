@@ -28,10 +28,10 @@ import type { Hooks, Plugin, PluginInput } from "@opencode-ai/plugin"
 import type { Message, Part, Permission as OpenCodePermission } from "@opencode-ai/sdk"
 import { createJevClient, type JevClient } from "./src/client.ts"
 import { buildCompactionCheckpoint } from "./src/compaction.ts"
-import { loadConfig, MAX_CORRECTIONS_HARD_CAP, type JevConfig } from "./src/config.ts"
+import { defaultLogDir, loadConfig, MAX_CORRECTIONS_HARD_CAP, type JevConfig } from "./src/config.ts"
 import { describeSkipReason, formatConfidence, formatDemoSummary } from "./src/demo.ts"
 import type { EvidenceContextMessage } from "./src/evidence.ts"
-import { appendDecisionLog, readDecisionLog, type DecisionLogEntry } from "./src/log.ts"
+import { appendDecisionLog, appendWarningLog, readDecisionLog, type DecisionLogEntry } from "./src/log.ts"
 import { judgeOutcome } from "./src/outcome.ts"
 import { adjudicate, BUILTIN_READ_TOOLS, isHardDenied, isSafeCommand } from "./src/permission.ts"
 import {
@@ -69,7 +69,6 @@ import {
 } from "./src/toolReview.ts"
 
 const execFileAsync = promisify(execFile)
-const LOG_PREFIX = "[jev]"
 /** Prompts the plugin injects itself; they must never be routed as new tasks. */
 const PLUGIN_TEXT = /^\[jev\b/i
 /** Host commands, not user tasks. */
@@ -180,8 +179,13 @@ function permissionCommand(permission: OpenCodePermission): string | undefined {
 const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 	const configResult = loadConfig({ env: process.env })
 	const config: JevConfig | undefined = configResult.config
+	const warningLogDir = config?.logDir ?? defaultLogDir(process.env)
+	// Warnings go to the warning log only; OpenCode prints console output inside the prompt box.
+	function logWarning(sessionID: string | undefined, message: string): void {
+		void appendWarningLog(warningLogDir, sessionID, new Date().toISOString(), message).catch(() => undefined)
+	}
 	if (config === undefined) {
-		console.warn(`${LOG_PREFIX} remote decisions disabled: ${configResult.unavailableReason}`)
+		logWarning(undefined, `remote decisions disabled: ${configResult.unavailableReason}`)
 	}
 	const jev: JevClient | undefined = config !== undefined ? createJevClient(config) : undefined
 
@@ -217,7 +221,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 		}
 		if (keys.has(key)) return
 		keys.add(key)
-		console.warn(`${LOG_PREFIX} ${message}`)
+		logWarning(sessionID, message)
 	}
 
 	function logDecision(sessionID: string, entry: Omit<DecisionLogEntry, "timestamp">): void {
@@ -415,12 +419,12 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 				},
 			})
 			if (result.error !== undefined && result.error !== null) {
-				console.warn(`${LOG_PREFIX} failed to continue the session: ${String(result.error)}`)
+				logWarning(sessionID, `failed to continue the session: ${String(result.error)}`)
 				return false
 			}
 			return true
 		} catch (error) {
-			console.warn(`${LOG_PREFIX} failed to continue the session: ${String(error)}`)
+			logWarning(sessionID, `failed to continue the session: ${String(error)}`)
 			return false
 		}
 	}
@@ -434,7 +438,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 				body: { parts: [{ type: "text", text: message }], noReply: true },
 			})
 		} catch {
-			console.warn(`${LOG_PREFIX} ${text}`)
+			logWarning(sessionID, text)
 		}
 	}
 
@@ -515,7 +519,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 						// The nudged run has finished; judge the new run.
 						continue
 					}
-					console.warn(`${LOG_PREFIX} plan was not delivered and corrections budget is exhausted`)
+					logWarning(sessionID, "plan was not delivered and corrections budget is exhausted")
 					logDecision(sessionID, {
 						decisionKind: "outcome",
 						taskId,
@@ -580,7 +584,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 							continue
 						}
 						recordDemo(entry, `${outcomeDemo}：计划已交付（自动执行已关闭）`)
-						console.warn(`${LOG_PREFIX} plan delivered; OPENCODE_JEV_PLAN_AUTO_EXECUTE=false, not executing`)
+						logWarning(sessionID, "plan delivered; OPENCODE_JEV_PLAN_AUTO_EXECUTE=false, not executing")
 						void notify(sessionID, "Plan delivered; auto-execution is disabled (OPENCODE_JEV_PLAN_AUTO_EXECUTE=false).")
 						entry.task = undefined
 						await flushDemo(sessionID, entry)
@@ -614,7 +618,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 				}
 
 				if (verdict.kind === "budget_exhausted") {
-					console.warn(`${LOG_PREFIX} ${verdict.message}`)
+					logWarning(sessionID, verdict.message)
 					recordDemo(entry, `${outcomeDemo}：纠正预算耗尽，停止纠正`)
 					void notify(sessionID, verdict.message)
 					entry.task = undefined
@@ -645,7 +649,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 				// Loop: judge the corrected run.
 			}
 		} catch (error) {
-			console.warn(`${LOG_PREFIX} outcome judgment failed: ${String(error)}`)
+			logWarning(sessionID, `outcome judgment failed: ${String(error)}`)
 			const hadTask = entry.task !== undefined
 			if (hadTask) entry.task = undefined
 			if (hadTask) await flushDemo(sessionID, entry)
