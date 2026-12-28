@@ -91,7 +91,7 @@ export OPENCODE_JEV_MODEL_STRONG="deepseek:deepseek-flash"
 
 Model refs use `provider:modelId` (a colon; the model ID may itself contain `/`). The model must exist in OpenCode's catalogue and its provider must be authenticated. Environment variables are read when the plugin loads — restart OpenCode after changing them.
 
-**4. Run OpenCode** and submit a task. Use `/jev` to inspect the current task, `/jev stats` to summarize this session's decisions (routes, permissions, outcomes, task switches, tool reviews, compaction checkpoints, JEV calls/latency/tokens), and `/jev off` / `/jev on` to toggle OpenCode Sentinel for the session. The command is registered through the plugin's `config` hook; if your build does not list it, add it manually:
+**4. Run OpenCode** and submit a task. Use `/jev` to inspect the current task, `/jev stats` to summarize this session's decisions (routes, permissions, outcomes, task switches, tool reviews, compaction checkpoints, JEV calls/latency/tokens), `/jev off` / `/jev on` to toggle OpenCode Sentinel for the session, and `/jev demo on` / `/jev demo off` (or a bare `/jev demo` to toggle) to enable demo mode: when a task settles, a `[jev demo]` block is appended after the normal answer listing the decision points it triggered, their confidence and what each one did (route, tier, task switch, permission, tool review, compaction checkpoint, outcome and correction escalation). The command is registered through the plugin's `config` hook; if your build does not list it, add it manually:
 
 ```jsonc
 {
@@ -133,6 +133,7 @@ Invalid configuration degrades instead of crashing: routing falls back to `direc
 - **Task switch** — when a user message arrives while a task is still active, `chat.message` first asks JEV whether it `continue_task`, starts a `new_task` or `cancel_task`. `continue_task` keeps the task id, phase, plan excerpt, approved actions and correction budget, appends the follow-up to the original request, restores the routed model under the same guards, and re-injects the read-only plan instruction when the task is still in a plan phase. `cancel_task` clears the task state and stops without creating a new task. Low confidence or a failed request degrades to `new_task` (the previous behavior) and logs the reason.
 - **Tool review** — after a mutating/shell/custom tool finishes, `tool.execute.after` applies deterministic checks (non-zero exit code or failure patterns in the title/output); read-only and UI tools are never reviewed, and sensitive outputs are dropped instead of sent. Suspicious results are capped at **4** JEV requests per user turn (deduplicated by call id) and classified as `continue`, `retry_tool`, `change_approach` or `stop`. Non-`continue` guidance is appended to `output.output` so the model sees it in the same run; failures degrade to `continue` and leave the output untouched.
 - **Compaction** — `experimental.session.compacting` appends a `[JEV CHECKPOINT]` block to the compaction context while a task is active: task id, phase, tier, correction budget, original request, the accepted plan excerpt (saved when planning transitions to executing), recent approved actions and the active phase constraint. Each checkpoint is logged as a `compaction` decision.
+- **Demo mode** — a session-level `/jev demo [on|off]` toggle (off by default; it only observes and never changes governance). When on, the plugin records triggered decision points in memory in lifecycle order and, once the task settles (outcome settle, exhausted correction budget, the idle after a cancel, …), appends a `[jev demo]` block through `client.session.prompt(..., noReply: true)`. The notice triggers no model reply and is not counted as a model run. A new task starts a fresh demo transcript.
 - **Subagents** — child sessions (those with a `parentID`) are not governed; they inherit the parent's routing.
 
 ## Limitations
@@ -143,6 +144,7 @@ Invalid configuration degrades instead of crashing: routing falls back to `direc
 - Task state is in memory only and is not restored after a server restart; the compaction checkpoint only helps the host's summary retain governance facts, it does not rebuild plugin state.
 - Tool-result review is opportunistic: if the host does not fire `tool.execute.after` or compaction hooks, those decision points stay inert, and the 4-review budget resets on each new user message.
 - `/jev` runs a model turn to surface its status line; OpenCode has no server-side status bar API.
+- The demo `[jev demo]` block can only be appended after the task settles — it does not rewrite the assistant's final answer. Demo transcripts are in memory and are lost on a server restart.
 - The outcome judge depends on the `session.idle` event and on the session message format; host API changes may require updates.
 
 ## Development

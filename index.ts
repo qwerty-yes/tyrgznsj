@@ -29,6 +29,7 @@ import type { Message, Part, Permission as OpenCodePermission } from "@opencode-
 import { createJevClient, type JevClient } from "./src/client.ts"
 import { buildCompactionCheckpoint } from "./src/compaction.ts"
 import { loadConfig, MAX_CORRECTIONS_HARD_CAP, type JevConfig } from "./src/config.ts"
+import { describeSkipReason, formatConfidence, formatDemoSummary } from "./src/demo.ts"
 import type { EvidenceContextMessage } from "./src/evidence.ts"
 import { appendDecisionLog, readDecisionLog, type DecisionLogEntry } from "./src/log.ts"
 import { judgeOutcome } from "./src/outcome.ts"
@@ -119,6 +120,10 @@ interface SessionRuntime {
 	toolReviewCount: number
 	/** `tool:choice` summaries of non-continue reviews in this user turn. */
 	toolReviews: string[]
+	/** Demo mode: append the decision points triggered by a task after it settles. */
+	demo: boolean
+	/** Human-readable demo lines collected for the current task. */
+	demoEvents: string[]
 }
 
 async function resultData<T>(call: Promise<SdkResult<T>>): Promise<T | undefined> {
@@ -196,6 +201,8 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 				reviewedToolCalls: new Set(),
 				toolReviewCount: 0,
 				toolReviews: [],
+				demo: false,
+				demoEvents: [],
 			}
 			sessions.set(sessionID, entry)
 		}
@@ -218,6 +225,20 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 		void appendDecisionLog(config.logDir, sessionID, { timestamp: new Date().toISOString(), ...entry }).catch(
 			() => undefined,
 		)
+	}
+
+	/** Demo mode: remember one triggered decision point for the task summary. */
+	function recordDemo(entry: SessionRuntime, line: string | undefined): void {
+		if (line === undefined || !entry.demo) return
+		entry.demoEvents.push(line)
+	}
+
+	/** Demo mode: append the collected decision points after a task settles. */
+	async function flushDemo(sessionID: string, entry: SessionRuntime): Promise<void> {
+		if (!entry.demo || entry.demoEvents.length === 0) return
+		const lines = entry.demoEvents
+		entry.demoEvents = []
+		await notify(sessionID, formatDemoSummary(lines))
 	}
 
 	/** Subagent sessions are not governed; they inherit the parent's routing. */
@@ -444,6 +465,10 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 			entry.idlePending = true
 			return
 		}
+		if (entry.task === undefined && entry.demo && entry.demoEvents.length > 0) {
+			await flushDemo(sessionID, entry)
+			return
+		}
 		if (entry.task === undefined || config === undefined || jev === undefined) return
 
 		entry.busy = true
@@ -455,7 +480,11 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 
 				const run = await latestRunEvidence(sessionID)
 				if (run === undefined || run.assistantCount === 0 || run.lastAssistantError) {
-					if (entry.task?.taskId === taskId) entry.task = undefined
+					const sameTask = entry.task?.taskId === taskId
+					if (sameTask) {
+						entry.task = undefined
+						await flushDemo(sessionID, entry)
+					}
 					return
 				}
 
@@ -473,9 +502,14 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 							questions: ["action"],
 							effective: "correction (plan missing)",
 						})
+						recordDemo(
+							entry,
+							`结果校验 → correction (plan missing)：规划未交付，注入纠正并继续（第 ${next.correctionsUsed}/${config.maxCorrections} 次）`,
+						)
 						const nudge = planNudgeMessage(taskId, next.correctionsUsed, config.maxCorrections)
 						if (!(await injectPrompt(sessionID, nudge, next))) {
 							entry.task = undefined
+							await flushDemo(sessionID, entry)
 							return
 						}
 						// The nudged run has finished; judge the new run.
@@ -489,14 +523,20 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 						questions: ["action"],
 						effective: "settle (corrections budget exhausted)",
 					})
+					recordDemo(
+						entry,
+						"结果校验 → settle (corrections budget exhausted)：规划未交付，纠正预算耗尽",
+					)
 					void notify(
 						sessionID,
 						`Plan was not delivered and the corrections budget is exhausted (${state.correctionsUsed}/${config.maxCorrections}); execution did not start.`,
 					)
 					entry.task = undefined
+					await flushDemo(sessionID, entry)
 					return
 				}
 
+				let outcomeLog: Omit<DecisionLogEntry, "timestamp"> | undefined
 				const verdict = await judgeOutcome(
 					{
 						taskId: state.taskId,
@@ -510,28 +550,40 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 						config,
 						decide: jev.decide,
 						getGitDiffStat: gitDiffStat,
-						onLog: (line) => logDecision(sessionID, line),
+						onLog: (line) => {
+							logDecision(sessionID, line)
+							if (line.decisionKind === "outcome") outcomeLog = line
+						},
 					},
 				)
 
 				// A new user prompt may have replaced the task while JEV was thinking.
 				if (entry.task?.taskId !== taskId) return
 
+				const actionConfidence = outcomeLog?.answers?.["action"]?.confidence
+				const outcomeDemo = `结果校验 → ${outcomeLog?.effective ?? "no outcome decision"}${
+					actionConfidence !== undefined ? `（action 置信 ${actionConfidence.toFixed(2)}）` : ""
+				}`
+
 				if (verdict.kind === "settle") {
 					if (state.phase === "planning" && verdict.reason === "finish") {
 						if (config.planAutoExecute) {
+							recordDemo(entry, `${outcomeDemo}：计划通过，自动转入执行阶段`)
 							const next = toExecutingPhase(withPlanExcerpt(state, run.assistantText))
 							entry.task = next
 							if (!(await injectPrompt(sessionID, executionInstruction(), next))) {
 								entry.task = undefined
+								await flushDemo(sessionID, entry)
 								return
 							}
 							// The injected run has finished; judge the execution next.
 							continue
 						}
+						recordDemo(entry, `${outcomeDemo}：计划已交付（自动执行已关闭）`)
 						console.warn(`${LOG_PREFIX} plan delivered; OPENCODE_JEV_PLAN_AUTO_EXECUTE=false, not executing`)
 						void notify(sessionID, "Plan delivered; auto-execution is disabled (OPENCODE_JEV_PLAN_AUTO_EXECUTE=false).")
 						entry.task = undefined
+						await flushDemo(sessionID, entry)
 						return
 					}
 					if (state.phase === "planning") {
@@ -541,19 +593,32 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 							invalid_answers: "the outcome judge returned invalid answers",
 							context_too_large: "the decision context was too large to validate the plan",
 						}
+						recordDemo(entry, `${outcomeDemo}：计划未通过，执行未开始`)
 						void notify(
 							sessionID,
 							`Plan was not accepted (${why[verdict.reason] ?? verdict.reason}); execution did not start.`,
 						)
+					} else {
+						const settleEffect: Record<string, string> = {
+							finish: "任务完成",
+							low_confidence: "置信不足，直接收尾（不纠正）",
+							unavailable: "JEV 不可用，直接收尾",
+							invalid_answers: "返回无效答案，直接收尾",
+							context_too_large: "上下文超出上限，直接收尾",
+						}
+						recordDemo(entry, `${outcomeDemo}：${settleEffect[verdict.reason] ?? "直接收尾"}`)
 					}
 					entry.task = undefined
+					await flushDemo(sessionID, entry)
 					return
 				}
 
 				if (verdict.kind === "budget_exhausted") {
 					console.warn(`${LOG_PREFIX} ${verdict.message}`)
+					recordDemo(entry, `${outcomeDemo}：纠正预算耗尽，停止纠正`)
 					void notify(sessionID, verdict.message)
 					entry.task = undefined
+					await flushDemo(sessionID, entry)
 					return
 				}
 
@@ -562,18 +627,28 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 				const next = escalation.state
 				entry.task = next
 				if (entry.task?.taskId !== taskId) return
+				recordDemo(entry, `${outcomeDemo}：注入纠正并继续（第 ${next.correctionsUsed}/${config.maxCorrections} 次）`)
+				if (escalation.escalated) {
+					recordDemo(
+						entry,
+						`模型档位 → ${next.tier}：纠正时自动升级（${state.tier} → ${next.tier}），切换为 ${next.lastSetModelId ?? config.models[next.tier]}`,
+					)
+				}
 				const correctionPrompt = escalation.escalated
 					? `${verdict.message}\nModel tier was escalated from ${state.tier} to ${next.tier} for this correction.`
 					: verdict.message
 				if (!(await injectPrompt(sessionID, correctionPrompt, next))) {
 					entry.task = undefined
+					await flushDemo(sessionID, entry)
 					return
 				}
 				// Loop: judge the corrected run.
 			}
 		} catch (error) {
 			console.warn(`${LOG_PREFIX} outcome judgment failed: ${String(error)}`)
-			if (entry.task !== undefined) entry.task = undefined
+			const hadTask = entry.task !== undefined
+			if (hadTask) entry.task = undefined
+			if (hadTask) await flushDemo(sessionID, entry)
 		} finally {
 			entry.busy = false
 			if (entry.idlePending) {
@@ -590,7 +665,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 				const commands = (cfg.command ??= {})
 				if (commands["jev"] === undefined) {
 					commands["jev"] = {
-						description: "Show or toggle OpenCode Sentinel for this session",
+						description: "Show status/stats or toggle OpenCode Sentinel and demo mode for this session",
 						template: "OpenCode Sentinel status.",
 					}
 				}
@@ -615,6 +690,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 			entry.toolReviews = []
 
 			const previous = entry.task
+			let pendingSwitchDemo: string | undefined
 			if (previous !== undefined && config !== undefined && jev !== undefined) {
 				const relation = await decideTaskSwitch(
 					jev.decide,
@@ -646,19 +722,25 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 					...(relation.latencyMs !== undefined ? { latencyMs: relation.latencyMs } : {}),
 					...(relation.usage !== undefined ? { usage: relation.usage } : {}),
 				})
+				const relationText =
+					relation.degradedReason !== undefined
+						? `new_task（降级：${relation.degradedReason}）`
+						: `${relation.relation}${formatConfidence(relation.confidence)}`
 
 				// A concurrent idle settlement may have cleared or replaced the task.
 				if (entry.task?.taskId === previous.taskId && relation.degradedReason === undefined) {
 					if (relation.relation === "cancel_task") {
+						recordDemo(entry, `任务切换 → ${relationText}：取消当前任务`)
 						entry.task = undefined
 						entry.approvedActions = []
 						return
 					}
 					if (relation.relation === "continue_task") {
+						recordDemo(entry, `任务切换 → ${relationText}：续接当前任务，保留阶段/计划/纠正预算`)
 						const continued = continueTaskState(previous, text)
 						if (continued.lastSetModelId !== undefined) {
 							const { available, connected } = await providerModels()
-							const incoming = input.model
+							const incoming = input.model ?? output.message.model
 							const currentRef =
 								incoming !== undefined ? `${incoming.providerID}:${incoming.modelID}` : undefined
 							const restored = await applyTierSwitch({
@@ -676,6 +758,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 							})
 							if (restored.switched && restored.modelRef !== undefined) {
 								continued.lastSetModelId = restored.modelRef
+								recordDemo(entry, `模型档位 → ${continued.tier}：续接时恢复模型 ${restored.modelRef}`)
 							}
 						}
 						entry.task = continued
@@ -683,7 +766,12 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 						return
 					}
 				}
+				pendingSwitchDemo = `任务切换 → ${relationText}：按新任务处理`
 			}
+
+			// A new task starts with a fresh demo transcript.
+			entry.demoEvents = []
+			recordDemo(entry, pendingSwitchDemo)
 
 			let state = createTaskState(text, previous?.tier ?? "normal", previous?.lastSetModelId)
 			let routeLogged = false
@@ -704,30 +792,67 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 				routeLogged = true
 				for (const note of decision.degradations) warnOnce(sessionID, note, note)
 
-				if (decision.switchTier) {
-					const { available, connected } = await providerModels()
-					const incoming = input.model
-					const currentRef = incoming !== undefined ? `${incoming.providerID}:${incoming.modelID}` : undefined
-					const result = await applyTierSwitch({
-						targetRef: config.models[decision.tier],
-						currentRef,
-						lastSetModelId: previous?.lastSetModelId,
-						available,
-						requiresImage: partsRequireImage(output.parts),
-						setModel: async (model) => {
-							if (!connected.has(model.providerID)) return false
-							output.message.model = { providerID: model.providerID, modelID: model.id }
-							return true
-						},
-						warn: (key, message) => warnOnce(sessionID, key, message),
-					})
-					if (result.switched && result.modelRef !== undefined) {
-						state.lastSetModelId = result.modelRef
-					}
-				}
+				if (decision.errorReason !== undefined) {
+					recordDemo(entry, `规划策略 → direct（JEV 不可用：${decision.errorReason}，降级）：直接执行`)
+					recordDemo(entry, "模型档位 → 保持当前模型（JEV 不可用，降级）")
+				} else {
+					const planDegraded = decision.degradations.some((note) => note.startsWith("plan_strategy"))
+					const tierDegraded = decision.degradations.some((note) => note.startsWith("tier"))
+					const planEffect =
+						decision.planStrategy === "direct"
+							? "直接执行"
+							: decision.planStrategy === "plan_only"
+								? "进入只读计划阶段（禁止修改）"
+								: "先只读规划，通过后自动执行"
+					recordDemo(
+						entry,
+						`规划策略 → ${decision.planStrategy}${formatConfidence(decision.planConfidence)}${
+							planDegraded ? "，置信不足降级为 direct" : ""
+						}：${planEffect}`,
+					)
 
-				if (decision.planStrategy !== "direct") {
-					state = toPlanPhase(state, decision.planStrategy)
+					if (decision.switchTier) {
+						const { available, connected } = await providerModels()
+						const incoming = input.model ?? output.message.model
+						const currentRef = incoming !== undefined ? `${incoming.providerID}:${incoming.modelID}` : undefined
+						const result = await applyTierSwitch({
+							targetRef: config.models[decision.tier],
+							currentRef,
+							lastSetModelId: previous?.lastSetModelId,
+							available,
+							requiresImage: partsRequireImage(output.parts),
+							setModel: async (model) => {
+								if (!connected.has(model.providerID)) return false
+								output.message.model = { providerID: model.providerID, modelID: model.id }
+								return true
+							},
+							warn: (key, message) => warnOnce(sessionID, key, message),
+						})
+						if (result.switched && result.modelRef !== undefined) {
+							state.lastSetModelId = result.modelRef
+							const modelAction = currentRef === result.modelRef ? `保持 ${result.modelRef}` : `切换到 ${result.modelRef}`
+							recordDemo(
+								entry,
+								`模型档位 → ${decision.tier}${formatConfidence(decision.tierConfidence)}：${modelAction}`,
+							)
+						} else {
+							recordDemo(
+								entry,
+								`模型档位 → ${decision.tier}${formatConfidence(decision.tierConfidence)}：未切换（${describeSkipReason(result.skippedReason)}），保持当前模型`,
+							)
+						}
+					} else {
+						recordDemo(
+							entry,
+							`模型档位 → 保持当前模型（JEV 建议 ${decision.tier}${formatConfidence(decision.tierConfidence)}${
+								tierDegraded ? "，置信不足" : ""
+							}）`,
+						)
+					}
+
+					if (decision.planStrategy !== "direct") {
+						state = toPlanPhase(state, decision.planStrategy)
+					}
 				}
 			}
 
@@ -792,6 +917,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 						questions: ["action"],
 						effective: "block (phase_gate)",
 					})
+					recordDemo(entry, `工具权限 → ${input.tool}：block (phase_gate)，只读计划阶段拦截`)
 					throw new Error(
 						`JEV: plan phase is read-only; command is not on the read-only allowlist: ${(command ?? "").slice(0, 160)}. ${guidance}`,
 					)
@@ -803,6 +929,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 						questions: ["action"],
 						effective: "block (phase_gate)",
 					})
+					recordDemo(entry, `工具权限 → ${input.tool}：block (phase_gate)，只读计划阶段拦截`)
 					throw new Error(`JEV: plan phase is read-only; tool '${input.tool}' is disabled. ${guidance}`)
 				}
 				return
@@ -810,6 +937,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 
 			if (LOCAL_ALLOW_TOOLS.has(input.tool)) return
 
+			let permissionLog: Omit<DecisionLogEntry, "timestamp"> | undefined
 			const verdict = await adjudicate(
 				{ toolName: input.tool, input: args },
 				{
@@ -824,8 +952,25 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 					decide: jev?.decide,
 					taskApprovedExact: new Set(),
 					taskApprovedTools: new Set(),
-					onLog: (line) => logDecision(input.sessionID, line),
+					onLog: (line) => {
+						logDecision(input.sessionID, line)
+						if (line.decisionKind === "permission") permissionLog = line
+					},
 				},
+			)
+			const permissionEffective =
+				permissionLog?.effective ?? (verdict.block ? "block" : verdict.ask ? "ask (human)" : "allow")
+			const permissionConfidence = permissionLog?.answers?.["action"]?.confidence
+			const permissionEffect = permissionEffective.startsWith("block")
+				? "拦截"
+				: permissionEffective.startsWith("ask")
+					? "交由人工确认"
+					: "放行执行"
+			recordDemo(
+				entry,
+				`工具权限 → ${input.tool}：${permissionEffective}${
+					permissionConfidence !== undefined ? `（置信 ${permissionConfidence.toFixed(2)}）` : ""
+				}，${permissionEffect}`,
 			)
 
 			if (verdict.block) {
@@ -886,6 +1031,20 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 			})
 
 			const guidance = toolReviewGuidance(review.choice, review.confidence)
+			const reviewEffect =
+				review.choice === "continue"
+					? review.degradedReason !== undefined
+						? "降级为 continue，不追加指引"
+						: "输出无需干预，不追加指引"
+					: "已将指引追加到工具输出"
+			recordDemo(
+				entry,
+				`工具结果复核 → ${input.tool}：${review.choice}${
+					review.degradedReason !== undefined
+						? `（降级：${review.degradedReason}）`
+						: formatConfidence(review.confidence)
+				}，${reviewEffect}`,
+			)
 			if (guidance === undefined) return
 			output.output = text === "" ? guidance : `${text}\n\n${guidance}`
 			entry.toolReviews.push(`${input.tool}:${review.choice}`)
@@ -910,6 +1069,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 				questions: ["checkpoint"],
 				effective: "preserved",
 			})
+			recordDemo(entry, "压缩保留 → preserved：已向压缩上下文注入治理检查点")
 		},
 
 		// ── Decision 4: settle boundary ───────────────────────────────────────
@@ -929,19 +1089,28 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 			if (argument === "off") {
 				entry.off = true
 				entry.task = undefined
+				entry.approvedActions = []
+				entry.demoEvents = []
 				status = "[jev] JEV: disabled for this session. Run /jev on to re-enable."
 			} else if (argument === "on") {
 				entry.off = false
 				status = "[jev] JEV: enabled for this session."
+			} else if (argument === "demo" || argument === "demo on" || argument === "demo off") {
+				const enable = argument === "demo" ? !entry.demo : argument === "demo on"
+				entry.demo = enable
+				entry.demoEvents = []
+				status = enable
+					? "[jev] JEV demo mode: on. After each task settles, a [jev demo] block lists the decision points it triggered. Run /jev demo off to disable."
+					: "[jev] JEV demo mode: off."
 			} else if (argument === "stats") {
 				status = await sessionStats(input.sessionID, entry)
 			} else if (entry.task !== undefined) {
 				const maxCorrections = config?.maxCorrections ?? MAX_CORRECTIONS_HARD_CAP
-				status = `[jev] JEV: task ${entry.task.taskId} | phase ${entry.task.phase} | tier ${entry.task.tier} | corrections ${entry.task.correctionsUsed}/${maxCorrections}${entry.off ? " | sentinel off" : ""}${config === undefined ? " | remote decisions unavailable" : ""}`
+				status = `[jev] JEV: task ${entry.task.taskId} | phase ${entry.task.phase} | tier ${entry.task.tier} | corrections ${entry.task.correctionsUsed}/${maxCorrections}${entry.off ? " | sentinel off" : ""}${entry.demo ? " | demo on" : ""}${config === undefined ? " | remote decisions unavailable" : ""}`
 			} else if (config === undefined) {
 				status = `[jev] JEV: remote decisions unavailable (${configResult.unavailableReason}).`
 			} else {
-				status = `[jev] JEV: idle; no task state for this session.${entry.off ? " OpenCode Sentinel is off." : ""}`
+				status = `[jev] JEV: idle; no task state for this session.${entry.off ? " OpenCode Sentinel is off." : ""}${entry.demo ? " Demo mode is on." : ""}`
 			}
 
 			// OpenCode 1.19.x passes `{ parts: nt }` as output, then sends the original

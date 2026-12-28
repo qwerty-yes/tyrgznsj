@@ -339,6 +339,7 @@ decisions-<sanitized-session-id>.jsonl
 - `/jev`：显示状态、阶段、tier、预算；
 - `/jev stats`：汇总本会话 JSONL 日志中的决策统计（路由分布、权限 allow/ask/block、outcome 结果与阶段、JEV 调用次数/延迟/token），并附带当前任务状态；
 - `/jev off`、`/jev on`：修改当前会话开关；
+- `/jev demo on`、`/jev demo off`（裸 `/jev demo` 切换）：会话级演示模式，默认关闭、只观察不改变治理；任务收尾时以 `noReply` 消息追加 `[jev demo]` 块，列出本次任务触发的决策点、置信度与效果；
 - 子会话（带 `parentID`）不治理。
 
 ## 13. 测试策略
@@ -359,7 +360,8 @@ decisions-<sanitized-session-id>.jsonl
 - 任务关系 continue/new/cancel、低置信降级新建与状态日志；
 - 工具复核的失败预筛、敏感跳过、去重、每回合 4 次上限、指引追加与降级不改输出；
 - 压缩检查点内容（阶段、请求、计划摘录、批准操作）与 off / 无任务时跳过；
-- `/jev`、`/jev stats`、`/jev off|on` 的命令注册与输出；
+- 演示模式默认静默、`/jev demo` 开关与状态显示、任务 settle 后 `[jev demo]` 块包含触发的决策点与效果、取消任务在下一次 idle 输出；
+- `/jev`、`/jev stats`、`/jev off|on`、`/jev demo` 的命令注册与输出；
 - 子会话不治理、降级路径和敏感输入不外发。
 
 ### 13.3 端到端与冒烟测试

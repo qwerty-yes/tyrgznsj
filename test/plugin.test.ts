@@ -968,4 +968,90 @@ describe("OpenCode V1 plugin wiring", () => {
 		expect(checkpoints[0]?.[0]).toContain("phase: executing")
 		expect(checkpoints[0]?.[0]).toContain("plan_to_preserve: Plan:\n1. create hello.py\n2. run it")
 	})
+
+	it("appends a demo summary of triggered decision points when demo mode is on", async () => {
+		enableJev()
+		stubFetch([routeAnswers("direct", "normal"), toolReviewAnswers("retry_tool"), outcomeAnswers("finish", "none", 4)])
+		const messages = [
+			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "fix the bug" }] },
+			{ info: { role: "assistant", time: { created: 2 } }, parts: [{ type: "text", text: "done" }] },
+		]
+		const { hooks, client } = await setup({
+			messages,
+			providerList: {
+				all: [
+					{
+						id: "mock",
+						models: { small: { id: "small" }, normal: { id: "normal" }, strong: { id: "strong" } },
+					},
+				],
+				connected: ["mock"],
+			},
+		})
+
+		const demoOn = { parts: [] as any[] }
+		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "demo on" }, demoOn)
+		expect(demoOn.parts[0].text).toContain("demo mode: on")
+
+		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("fix the bug"))
+		const failedOut = { title: "bash", output: "Error: boom", metadata: { exitCode: 1 } }
+		await hooks["tool.execute.after"]({ sessionID: "s1", tool: "bash", callID: "c1", args: {} }, failedOut)
+		expect(failedOut.output).toContain("[jev tool review: retry_tool")
+
+		const compaction = { context: [] as string[] }
+		await hooks["experimental.session.compacting"]({ sessionID: "s1" }, compaction)
+		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+
+		expect(client.promptCalls).toHaveLength(1)
+		const demoNotice = client.promptCalls[0]?.body
+		expect(demoNotice.noReply).toBe(true)
+		const demoText = demoNotice.parts[0].text as string
+		expect(demoText).toContain("[jev demo] 演示模式")
+		expect(demoText).toContain("规划策略 → direct（置信 0.95）：直接执行")
+		expect(demoText).toContain("模型档位 → normal（置信 0.95）：保持 mock:normal")
+		expect(demoText).toContain("工具结果复核 → bash：retry_tool（置信 0.95），已将指引追加到工具输出")
+		expect(demoText).toContain("压缩保留 → preserved：已向压缩上下文注入治理检查点")
+		expect(demoText).toContain("结果校验 → settle (finish)（action 置信 0.95）：任务完成")
+	})
+
+	it("does not emit a demo summary when demo mode is off, and toggles with /jev demo", async () => {
+		enableJev()
+		stubFetch([routeAnswers("direct", "normal"), outcomeAnswers("finish", "none", 4)])
+		const messages = [
+			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "fix the bug" }] },
+			{ info: { role: "assistant", time: { created: 2 } }, parts: [{ type: "text", text: "done" }] },
+		]
+		const { hooks, client } = await setup({ messages })
+
+		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("fix the bug"))
+		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+		expect(client.promptCalls).toHaveLength(0)
+
+		const toggleOn = { parts: [] as any[] }
+		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "demo" }, toggleOn)
+		expect(toggleOn.parts[0].text).toContain("demo mode: on")
+		const statusOn = { parts: [] as any[] }
+		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "" }, statusOn)
+		expect(statusOn.parts[0].text).toContain("Demo mode is on.")
+
+		const toggleOff = { parts: [] as any[] }
+		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "demo" }, toggleOff)
+		expect(toggleOff.parts[0].text).toContain("demo mode: off")
+	})
+
+	it("includes a cancel switch decision in the demo summary after the next idle", async () => {
+		enableJev()
+		stubFetch([routeAnswers("direct", "normal"), switchAnswers("cancel_task")])
+		const { hooks, client } = await setup()
+
+		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "demo on" }, { parts: [] })
+		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("clean up the repo"))
+		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("never mind, stop this task"))
+		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+
+		expect(client.promptCalls).toHaveLength(1)
+		const demoText = client.promptCalls[0]?.body.parts[0].text as string
+		expect(demoText).toContain("任务切换 → cancel_task（置信 0.95）：取消当前任务")
+		expect(demoText).toContain("规划策略 → direct（置信 0.95）：直接执行")
+	})
 })

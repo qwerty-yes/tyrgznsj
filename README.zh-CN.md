@@ -89,7 +89,7 @@ export OPENCODE_JEV_MODEL_STRONG="deepseek:deepseek-flash"
 
 模型引用格式是 `provider:modelId`（用冒号；modelId 本身可以包含 `/`）；模型必须在 OpenCode 的模型目录里存在，且对应 provider 已鉴权。环境变量在插件加载时读取，改完需要重启 OpenCode。
 
-**4. 启动 OpenCode** 并提交任务。`/jev` 查看当前任务，`/jev stats` 汇总本会话的决策统计（路由分布、权限放行/拦截、结果判定、任务切换、工具复核、压缩检查点、JEV 调用次数/延迟/token），`/jev off` / `/jev on` 开关本会话的治理。命令通过插件的 `config` 钩子注册；如果你的版本没有列出它，可以手动添加：
+**4. 启动 OpenCode** 并提交任务。`/jev` 查看当前任务，`/jev stats` 汇总本会话的决策统计（路由分布、权限放行/拦截、结果判定、任务切换、工具复核、压缩检查点、JEV 调用次数/延迟/token），`/jev off` / `/jev on` 开关本会话的治理，`/jev demo on` / `/jev demo off`（或裸 `/jev demo` 切换）开关演示模式：开启后每个任务正常工作结束时会追加一条 `[jev demo]` 消息块，列出本次任务触发了哪些决策点、置信度与产生的效果（如规划策略、模型档位、任务切换、工具权限、工具结果复核、压缩保留、结果校验与纠正升级）。命令通过插件的 `config` 钩子注册；如果你的版本没有列出它，可以手动添加：
 
 ```jsonc
 {
@@ -131,6 +131,7 @@ export OPENCODE_JEV_MODEL_STRONG="deepseek:deepseek-flash"
 - **任务切换** — 已有活动任务时收到新的用户消息，`chat.message` 会先让 JEV 判断是 `continue_task`、`new_task` 还是 `cancel_task`。`continue_task` 保留任务 id、阶段、计划摘录、已批准操作和纠正预算，把追问追加进原始请求，按同样的保护恢复路由模型，并在仍处于规划阶段时重新注入只读规划指令；`cancel_task` 清空任务状态并直接结束，不新建任务；低置信度或请求失败降级为 `new_task`（原有行为）并记录降级原因。
 - **工具复核** — 写类/shell/自定义工具结束后，`tool.execute.after` 先做确定性预筛（非零退出码，或标题/输出命中失败模式）；只读与 UI 工具不复核，敏感输出直接丢弃不上送。可疑结果每个用户回合最多发起 **4 次** JEV 请求（按 call id 去重），结论为 `continue` / `retry_tool` / `change_approach` / `stop`；非 `continue` 的指引会追加到 `output.output`，让模型在同一轮立即看到；请求失败降级为 `continue` 且不改动输出。
 - **压缩保留** — 存在活动任务时，`experimental.session.compacting` 会向压缩上下文追加 `[JEV CHECKPOINT]` 块：任务 id、阶段、档位、纠正预算、原始请求、已接受的计划摘录（规划转到执行时保存）、最近的已批准操作以及当前阶段约束；每次压缩都会记一条 `compaction` 决策日志。
+- **演示模式** — 会话级的 `/jev demo [on|off]` 开关（默认关闭，只记录不改变治理行为）。开启后，插件在内存中按任务顺序记录已触发的决策点；当任务正常工作收尾（结果校验 settle、预算耗尽、取消任务后的下一次 idle 等）时，通过 `client.session.prompt(..., noReply: true)` 追加一条 `[jev demo]` 消息块，不触发模型回复，也不计入仪表盘的模型回合。每个新任务开始时清空上一任务的演示记录。
 - **子代理** — 带 `parentID` 的子会话不治理，继承父会话的路由。
 
 ## 已知边界
@@ -141,6 +142,7 @@ export OPENCODE_JEV_MODEL_STRONG="deepseek:deepseek-flash"
 - 任务状态只在内存中，server 重启后不会恢复；压缩检查点只帮助宿主摘要保留治理事实，不会重建插件状态。
 - 工具结果复核与压缩保留依赖宿主触发 `tool.execute.after` 与压缩钩子，不触发时这两个决策点保持静默；工具复核预算在每个新用户消息时重置。
 - `/jev` 需要一次模型回合来展示状态行；OpenCode 没有 server 侧状态栏 API。
+- 演示模式的 `[jev demo]` 块只能在任务收尾后追加，不会修改助手原本的最终回答文本；演示记录同样只在内存中，server 重启后丢失。
 - 结果校验依赖 `session.idle` 事件与会话消息格式，宿主 API 变化时可能需要适配。
 
 ## 开发

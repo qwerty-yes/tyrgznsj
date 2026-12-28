@@ -42,6 +42,11 @@
     compaction; logged as `compaction`.
 - `/jev stats` now classifies `switch`, `tool_review` and `compaction`
   decisions (including degradations) alongside the original three kinds.
+- Demo mode (`/jev demo [on|off]`, bare `/jev demo` toggles; session-level, off
+  by default): after each task settles, a `[jev demo]` notice block is appended
+  via a `noReply` prompt listing the decision points the task triggered, their
+  confidence and effects (route, tier, task switch, permission, tool review,
+  compaction, outcome/correction/escalation). It never alters governance.
 - Per-session JSONL decision logs with redaction and restricted permissions.
 - Subagent sessions (with `parentID`) are not governed.
 - Unit tests for the pure decision modules, V1 plugin wiring tests, and a
