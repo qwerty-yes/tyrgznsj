@@ -25,15 +25,10 @@ OpenCode Sentinel places confidence-aware decisions across the OpenCode agent lo
 |---|---|---|
 | Planning strategy | `chat.message` | `direct` / `plan_only` / `plan_then_execute` |
 | Model tier | `chat.message` → `message.model` | `small` / `normal` / `strong` |
-| Permission | `tool.execute.before` (+ `permission.ask` when the host fires it) | allow / ask / deny |
-| Outcome | `event: session.idle` | `finish` / `retry` / `replan` |
-
-Three additional decision points extend the same loop:
-
-| Decision | OpenCode V1 hook | Output |
-|---|---|---|
 | Task relation | `chat.message` while a task is active | `continue_task` / `new_task` / `cancel_task` |
+| Permission | `tool.execute.before` (+ `permission.ask` when the host fires it) | allow / ask / deny |
 | Tool result review | `tool.execute.after` | `continue` / `retry_tool` / `change_approach` / `stop` |
+| Outcome | `event: session.idle` | `finish` / `retry` / `replan` |
 | Compaction checkpoint | `experimental.session.compacting` | governance checkpoint appended to the compaction context |
 
 `plan_strategy` and `tier` share one JEV request. A `plan_then_execute` task spends one additional outcome request to validate the plan before execution. Planning revisions and execution corrections share a hard budget of **2** automatic corrections.

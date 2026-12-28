@@ -25,15 +25,10 @@ OpenCode Sentinel 在 OpenCode agent 循环中放入带置信度的决策：任�
 |---|---|---|
 | 规划策略 | `chat.message` | `direct` / `plan_only` / `plan_then_execute` |
 | 模型档位 | `chat.message` → `message.model` | `small` / `normal` / `strong` |
-| 工具权限 | `tool.execute.before`（宿主触发时还有 `permission.ask`） | 放行 / 询问 / 拒绝 |
-| 结果校验 | `event: session.idle` | `finish` / `retry` / `replan` |
-
-另外三个决策点在同一个循环上扩展：
-
-| 决策 | OpenCode V1 钩子 | 输出 |
-|---|---|---|
 | 任务关系 | 已有活动任务时的 `chat.message` | `continue_task` / `new_task` / `cancel_task` |
+| 工具权限 | `tool.execute.before`（宿主触发时还有 `permission.ask`） | 放行 / 询问 / 拒绝 |
 | 工具结果复核 | `tool.execute.after` | `continue` / `retry_tool` / `change_approach` / `stop` |
+| 结果校验 | `event: session.idle` | `finish` / `retry` / `replan` |
 | 压缩检查点 | `experimental.session.compacting` | 追加到压缩上下文的治理检查点 |
 
 `plan_strategy` 与 `tier` 共用一个 JEV 请求。`plan_then_execute` 任务会多花一次结果请求来校验计划，再进入执行。规划修订与执行纠正共享硬上限 **2 次**。
