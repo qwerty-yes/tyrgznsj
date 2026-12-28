@@ -31,13 +31,9 @@ import {
 	decideRoute,
 	executionInstruction,
 	hasPlanEvidence,
-	parsePlanDecision,
-	planDecisionPrompt,
 	planInstruction,
 	planNudgeMessage,
 	planPhaseTools,
-	planRevisionInstruction,
-	planStopInstruction,
 	SHELL_TOOLS,
 	type ModelLike,
 } from "./src/route.ts"
@@ -46,7 +42,6 @@ import {
 	consumeCorrection,
 	createTaskState,
 	escalateTier,
-	toAwaitingPlanDecisionPhase,
 	toExecutingPhase,
 	toPlanPhase,
 	withEscalatedTier,
@@ -327,7 +322,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 		output: { message: { system?: string; tools?: Record<string, boolean> } },
 	): Promise<void> {
 		if (state.phase !== "planning" && state.phase !== "plan_only") return
-		const instruction = planInstruction(state.phase === "plan_only" ? "plan_only" : "plan_ask_execute")
+		const instruction = planInstruction(state.phase === "plan_only" ? "plan_only" : "plan_then_execute")
 		appendSystemInstruction(output, instruction)
 		// Informational on 1.19.x; enforcement is tool.execute.before.
 		const tools = await planToolMap()
@@ -456,8 +451,6 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 			for (;;) {
 				const state: JevState | undefined = entry.task
 				if (state === undefined || entry.off) return
-				// Waiting for the user's execute/replan/stop reply; the next chat.message handles it.
-				if (state.phase === "awaiting_plan_decision") return
 				const taskId: string = state.taskId
 
 				const run = await latestRunEvidence(sessionID)
@@ -550,12 +543,16 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 
 				if (verdict.kind === "settle") {
 					if (state.phase === "planning" && verdict.reason === "finish") {
-						const next = toAwaitingPlanDecisionPhase(state)
+						const next = toExecutingPhase(state)
 						entry.task = next
-						recordDemo(entry, `${outcomeDemo}：计划通过，等待用户选择（执行 / 重新规划 / 结束）`)
-						await flushDemo(sessionID, entry)
-						await notify(sessionID, planDecisionPrompt())
-						return
+						recordDemo(entry, `${outcomeDemo}：计划通过，自动进入执行阶段`)
+						if (!(await injectPrompt(sessionID, executionInstruction(), next))) {
+							entry.task = undefined
+							await flushDemo(sessionID, entry)
+							return
+						}
+						// The injected run has finished; judge the execution next.
+						continue
 					}
 					if (state.phase === "planning") {
 						const why: Record<string, string> = {
@@ -660,33 +657,6 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 			// A new task starts with a fresh demo transcript.
 			entry.demoEvents = []
 
-			// plan_ask_execute: the next user reply chooses execute / replan / stop.
-			if (previous?.phase === "awaiting_plan_decision") {
-				const choice = parsePlanDecision(text)
-				if (choice !== undefined) {
-					entry.approvedActions = []
-					if (choice === "execute") {
-						const next = toExecutingPhase(previous)
-						entry.task = next
-						recordDemo(entry, "规划策略 → plan_ask_execute：用户选择执行计划，进入执行阶段")
-						appendSystemInstruction(output, executionInstruction())
-						return
-					}
-					if (choice === "replan") {
-						const next = toPlanPhase(previous, "plan_ask_execute")
-						entry.task = next
-						recordDemo(entry, "规划策略 → plan_ask_execute：用户选择重新规划，重新进入只读计划阶段")
-						await applyPlanInstructions(next, output)
-						appendSystemInstruction(output, planRevisionInstruction())
-						return
-					}
-					entry.task = undefined
-					recordDemo(entry, "规划策略 → plan_ask_execute：用户选择结束，不执行计划")
-					appendSystemInstruction(output, planStopInstruction())
-					return
-				}
-			}
-
 			const incoming = input.model ?? output.message.model
 			const currentVariant = input.variant ?? (output.message as { variant?: string }).variant
 			let state = createTaskState(text, previous?.tier ?? "normal", currentVariant)
@@ -718,7 +688,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 							? "直接执行"
 							: decision.planStrategy === "plan_only"
 								? "进入只读计划阶段（禁止修改）"
-								: "先只读规划，通过后询问是否执行"
+								: "先只读规划，通过后自动进入执行"
 					recordDemo(
 						entry,
 						`规划策略 → ${decision.planStrategy}${formatConfidence(decision.planConfidence)}${

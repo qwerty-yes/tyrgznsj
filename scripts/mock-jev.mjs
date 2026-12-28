@@ -18,7 +18,7 @@
  *
  * Control file format (all fields optional):
  * {
- *   "route":      { "plan": "direct|plan_only|plan_ask_execute", "tier": "small|normal|strong",
+ *   "route":      { "plan": "direct|plan_only|plan_then_execute", "tier": "small|normal|strong",
  *                   "confidence": 0.95 },
  *   "permission": { "choice": "allow|ask|deny", "confidence": 0.9 },
  *   "outcome":    { "action": "finish|retry|replan", "issue": "none|incomplete|...",

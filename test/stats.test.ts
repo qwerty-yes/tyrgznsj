@@ -18,7 +18,7 @@ describe("summarizeDecisions", () => {
 		const entries: DecisionLogEntry[] = [
 			entry({ decisionKind: "route", effective: "direct, small", latencyMs: 100, usage: { input_tokens: 10, output_tokens: 5 } }),
 			entry({ decisionKind: "route", effective: "plan_only, normal (kept current effort)", latencyMs: 200 }),
-			entry({ decisionKind: "route", effective: "plan_ask_execute, strong", latencyMs: 300, usage: { input_tokens: 20 } }),
+			entry({ decisionKind: "route", effective: "plan_then_execute, strong", latencyMs: 300, usage: { input_tokens: 20 } }),
 			entry({ decisionKind: "route", effective: "direct, keep current model (remote decisions unavailable)" }),
 			entry({ decisionKind: "permission", effective: "allow (jev)" }),
 			entry({ decisionKind: "permission", effective: "ask (human)" }),
@@ -50,7 +50,7 @@ describe("summarizeDecisions", () => {
 		const stats = summarizeDecisions(entries)
 		expect(stats.total).toBe(15)
 		expect(stats.byKind).toEqual({ route: 4, permission: 4, outcome: 7 })
-		expect(stats.route).toEqual({ direct: 1, planOnly: 1, planAskExecute: 1, tierKept: 1, unavailable: 1 })
+		expect(stats.route).toEqual({ direct: 1, planOnly: 1, planThenExecute: 1, tierKept: 1, unavailable: 1 })
 		expect(stats.permission).toEqual({ allow: 1, ask: 1, deny: 2 })
 		expect(stats.outcome).toEqual({
 			finish: 1,
@@ -74,7 +74,7 @@ describe("summarizeDecisions", () => {
 		])
 		const text = formatDecisionStats(stats, "session s1 | no active task")
 		expect(text).toContain("JEV stats: 2 decisions (route 1, permission 0, outcome 1)")
-		expect(text).toContain("routes: direct 1, plan_only 0, plan_ask_execute 0")
+		expect(text).toContain("routes: direct 1, plan_only 0, plan_then_execute 0")
 		expect(text).toContain("outcomes: finish 1")
 		expect(text).toContain("session s1 | no active task")
 		expect(text).not.toContain("switches:")

@@ -46,7 +46,6 @@ opencode-sentinel/
 |---|---|---|
 | `plan_strategy` + `tier` | `"chat.message"` + `"chat.params"` | 一次 JEV 请求同时回答两题；设置任务阶段并按档位记录 `variant`；`chat.params` 将 variant 选项合并进模型请求（模型不变） |
 | 只读规划阶段 | `"chat.message"` + `"tool.execute.before"` | 向 `output.message.system` 注入只读指令、在 `message.tools` 标记禁用；由 `tool.execute.before` 强制拦截 |
-| `plan_ask_execute` 用户确认 | `"chat.message"` | 计划通过后发送 `[jev plan]` 询问；解析下一条用户消息为执行 / 重新规划 / 结束，不重新调用路由 |
 | `permission.action` | `"tool.execute.before"`（辅以 `"permission.ask"`） | 阶段门、确定性规则、JEV 裁决；`ask` 交给宿主原生提示 |
 | `outcome` | `event` → `"session.idle"` | 校验计划或最终交付物；用 `client.session.prompt()` 注入纠正并续跑 |
 | 状态 | 内存 `Map<sessionID, SessionRuntime>` | V1 无存储钩子，server 重启后从头开始 |
@@ -90,7 +89,6 @@ interface JevState {
     | "planning"
     | "executing"
     | "plan_only"
-    | "awaiting_plan_decision"
   tier: "small" | "normal" | "strong"
   correctionsUsed: number
   variant?: string
@@ -103,7 +101,7 @@ interface JevState {
   思考强度。
 - 只读阶段不保存工具集快照：`tool.execute.before` 每次按当前阶段与完整参数现场判断。
 - 状态只存在内存；`restoreState` 仅用于测试与未来持久化适配。
-- `correctionsUsed` 是 planning 与 executing 共享的任务级自动纠偏预算，默认和硬上限均为 2；用户手动选择“重新规划”不消耗该预算。
+- `correctionsUsed` 是 planning 与 executing 共享的任务级自动纠偏预算，默认和硬上限均为 2。
 
 状态流：
 
@@ -116,11 +114,7 @@ chat.message（路由）
          ▼                                 │
        Outcome Judge 校验计划              │
          ├─ retry/replan → 纠正规划 ───────┤（共享自动预算）
-         ├─ finish → awaiting_plan_decision
-         │            │ 主动询问用户
-         │            ├─ 执行 → executing + 执行计划
-         │            ├─ 重新规划（可附反馈）→ planning（仍只读）
-         │            └─ 结束 → 清空任务，不执行
+         ├─ finish → executing + 注入执行指令
          └─ 失败/低置信/预算耗尽 → 结束     │
                                            ▼
                                   Outcome Judge 校验交付物
@@ -129,7 +123,7 @@ chat.message（路由）
                                     └─ 预算耗尽 → 附说明结束
 ```
 
-`plan_ask_execute` 的计划校验会额外产生一次 JEV Outcome 请求。只有明确且高置信的 `finish` 才能进入 `awaiting_plan_decision` 并触发用户询问；请求失败、答案不完整、低置信或上下文过大都直接结束。用户回复“执行”后才进入 `executing`；“重新规划”回到 `planning` 且不重新调用路由；“结束”清空任务，不执行任何修改。
+`plan_then_execute` 的计划校验会额外产生一次 JEV Outcome 请求。只有明确且高置信的 `finish` 才会自动进入 `executing` 并注入执行指令；请求失败、答案不完整、低置信或上下文过大都直接结束，不开始执行。
 
 `plan_only` 也运行 Outcome Judge，但永远不会转换为 executing。
 
@@ -141,7 +135,7 @@ abort、error、配置不可用等不能安全判定的 settle 路径清空任�
 
 `chat.message` 把原始任务 prompt 截断和脱敏后发给 JEV：
 
-- `plan_strategy`：`direct`、`plan_only`、`plan_ask_execute`；
+- `plan_strategy`：`direct`、`plan_only`、`plan_then_execute`；
 - `tier`：`small`、`normal`、`strong`，通过 `OPENCODE_JEV_VARIANT_SMALL/NORMAL/STRONG`
   映射为当前模型的思考强度 `variant`，默认 `low`、`high`、`max`。
 
@@ -178,27 +172,16 @@ body 中携带 `variant`，同时 `chat.params` 也会按任务状态兜底应�
 - edit、write 和未知的 custom/MCP 工具直接抛错，错误返回给模型，并附带指引：先以 `Plan:` 标题输出文字计划；
 - phase gate 的拦截记为 `permission` 决策 `block (phase_gate)`，进入 `/jev stats` 统计。
 
-**规划阶段自愈**：`planning` 阶段一轮结束时，如果 assistant 文本里没有任何计划证据（`hasPlanEvidence`，如被拦截后直接放弃），插件不调用 Outcome Judge，而是按共享纠正预算注入一条确定性提示（`planNudgeMessage`），要求模型在只读约束下重新输出 `Plan:` 计划；预算耗尽则停下并通过 `noReply` 消息说明未开始执行。这样 `plan_ask_execute` 在真实模型不遵守指令时也能被拉回正轨。这两类自愈动作都会记入决策日志（`outcome` / `planning`，`correction (plan missing)` 或 `settle (corrections budget exhausted)`），因此也会反映在 `/jev stats` 的 corrections / budget-exhausted / by phase 计数里。
+**规划阶段自愈**：`planning` 阶段一轮结束时，如果 assistant 文本里没有任何计划证据（`hasPlanEvidence`，如被拦截后直接放弃），插件不调用 Outcome Judge，而是按共享纠正预算注入一条确定性提示（`planNudgeMessage`），要求模型在只读约束下重新输出 `Plan:` 计划；预算耗尽则停下并通过 `noReply` 消息说明未开始执行。这样 `plan_then_execute` 在真实模型不遵守指令时也能被拉回正轨。这两类自愈动作都会记入决策日志（`outcome` / `planning`，`correction (plan missing)` 或 `settle (corrections budget exhausted)`），因此也会反映在 `/jev stats` 的 corrections / budget-exhausted / by phase 计数里。
 
-### 4.4 计划通过后的主动询问（plan_ask_execute）
+### 4.4 计划通过后自动执行（plan_then_execute）
 
-计划被 Outcome Judge 接受后，插件不会自动进入执行，而是：
+计划被 Outcome Judge 接受后，插件自动进入执行阶段，不需要用户确认，也不会发送询问消息或弹窗：
 
-1. 将状态推进到 `awaiting_plan_decision`；
-2. 清空演示记录并发出 `[jev plan]` 询问消息（`noReply: true`）：
-   - `1. 执行计划（1 / 执行 / execute）`
-   - `2. 重新规划（2 / 重新规划 / replan，可在后面附上修改意见）`
-   - `3. 结束，不执行（3 / 结束 / stop）`
-3. 在 `session.idle` 中遇到 `awaiting_plan_decision` 直接返回，不重复校验。
-
-用户在 `chat.message` 中的下一条回复由 `parsePlanDecision` 解析（支持编号、英文关键词、中文关键词，以及“好的，执行”“请重新规划”等前缀）：
-
-- **执行**：任务推进到 `executing`，把 `executionInstruction()` 追加到当前用户消息的 `output.message.system`；模型在同一条用户消息的回合里执行已有计划，不额外调用 `client.session.prompt()`。工具集恢复正常，后续 `session.idle` 的 Outcome Judge 按 executing 阶段校验交付物。
-- **重新规划**：使用 `toPlanPhase(state, "plan_ask_execute")` 回到只读 `planning`，套用只读工具集与 `planInstruction`，再追加 `planRevisionInstruction()`；用户消息里的反馈文本随之可见。修订后的计划再次通过校验后会再次发出同样的询问。手动重新规划不消耗自动纠偏预算。
-- **结束**：清空任务状态并追加 `planStopInstruction()`，要求模型不调用任何工具、只简短确认未执行；这条确认回复收尾时，演示模式仍会输出本次选择。
-- **无法识别**：忽略询问并直接发送了其他任务时，按普通新任务重新路由（旧 `awaiting_plan_decision` 状态被覆盖）。
-
-询问消息以 `[jev plan]` 开头，会被 `PLUGIN_TEXT` 过滤，不会再次进入路由。
+1. 将状态推进到 `executing`；
+2. 记录演示 `计划通过，自动进入执行阶段`；
+3. 通过 `client.session.prompt()` 注入 `executionInstruction()`（携带任务 `variant`），要求模型按计划执行并验证；
+4. 注入失败时清空任务并输出演示说明；注入成功后继续在 `session.idle` 处理中循环，等执行回合结束再按 `executing` 阶段校验交付物。
 
 ## 5. Outcome Judge 与 continuation
 

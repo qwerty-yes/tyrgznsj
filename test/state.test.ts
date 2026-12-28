@@ -6,7 +6,6 @@ import {
 	escalateTier,
 	newTaskId,
 	restoreState,
-	toAwaitingPlanDecisionPhase,
 	toExecutingPhase,
 	toPlanOnlyPhase,
 	toPlanPhase,
@@ -42,22 +41,19 @@ describe("state machine", () => {
 
 	it("transitions direct → planning/plan_only", () => {
 		const base = sampleState()
-		expect(toPlanPhase(base, "plan_ask_execute").phase).toBe("planning")
+		expect(toPlanPhase(base, "plan_then_execute").phase).toBe("planning")
 		expect(toPlanPhase(base, "plan_only").phase).toBe("plan_only")
 	})
 
-	it("transitions planning → awaiting decision → executing and preserves task identity", () => {
-		const planning = toPlanPhase(sampleState(), "plan_ask_execute")
-		const awaiting = toAwaitingPlanDecisionPhase(planning)
-		expect(awaiting.phase).toBe("awaiting_plan_decision")
-		expect(awaiting.taskId).toBe(planning.taskId)
-		const executing = toExecutingPhase(awaiting)
+	it("transitions planning → executing and preserves task identity", () => {
+		const planning = toPlanPhase(sampleState(), "plan_then_execute")
+		const executing = toExecutingPhase(planning)
 		expect(executing.phase).toBe("executing")
 		expect(executing.taskId).toBe(planning.taskId)
 	})
 
 	it("degrades planning to plan_only", () => {
-		const planning = toPlanPhase(sampleState(), "plan_ask_execute")
+		const planning = toPlanPhase(sampleState(), "plan_then_execute")
 		expect(toPlanOnlyPhase(planning).phase).toBe("plan_only")
 	})
 
@@ -89,7 +85,7 @@ describe("state machine", () => {
 	})
 
 	it("restores valid persisted state", () => {
-		const state = toPlanPhase({ ...sampleState(), correctionsUsed: 1 }, "plan_ask_execute")
+		const state = toPlanPhase({ ...sampleState(), correctionsUsed: 1 }, "plan_then_execute")
 		const restored = restoreState(JSON.parse(JSON.stringify(state)))
 		expect(restored).toEqual(state)
 	})

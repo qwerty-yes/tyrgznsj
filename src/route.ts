@@ -172,7 +172,7 @@ export function planPhaseTools(activeTools: readonly string[]): string[] {
 	return activeTools.filter((name) => PLAN_PHASE_TOOLS.has(name))
 }
 
-export function planInstruction(strategy: "plan_only" | "plan_ask_execute"): string {
+export function planInstruction(strategy: "plan_only" | "plan_then_execute"): string {
 	if (strategy === "plan_only") {
 		return `[JEV PLAN-ONLY PHASE - READ-ONLY]
 The requested deliverable for this task is a plan, analysis, or review - not an implementation.
@@ -189,65 +189,12 @@ Restrictions:
 - shell is restricted to an allowlist of read-only commands
 - custom tools are disabled
 First produce a concise, numbered implementation plan under a "Plan:" header: files to touch, ordered steps, risks, and how each step will be verified.
-Do NOT make any changes in this phase. When the plan is delivered, stop and wait: the user will be asked whether to execute it, revise it, or stop without executing. Do not claim that execution has started.`
-}
-
-export type PlanDecisionChoice = "execute" | "replan" | "stop"
-
-/** Proactive prompt posted after a plan is accepted; the user's next reply is parsed by parsePlanDecision. */
-export function planDecisionPrompt(): string {
-	return [
-		"[jev plan] 计划已生成，请选择下一步（直接回复编号或关键词）：",
-		"1. 执行计划（1 / 执行 / execute）",
-		"2. 重新规划（2 / 重新规划 / replan，可在后面附上修改意见）",
-		"3. 结束，不执行（3 / 结束 / stop）",
-	].join("\n")
-}
-
-export function planRevisionInstruction(): string {
-	return `[JEV PLAN REVISION]
-The user chose to revise the plan instead of executing it.
-Produce an updated numbered implementation plan under a "Plan:" header that addresses the feedback in the user's message above.
-Still read-only: do not make any changes in this phase. When the revised plan is delivered, the user will again be asked whether to execute it, revise it, or stop.`
-}
-
-export function planStopInstruction(): string {
-	return `[JEV PLAN STOPPED]
-The user chose to end the plan without executing it.
-Do not call any tools and do not make any changes. Reply briefly confirming that the task was stopped and nothing was executed.`
-}
-
-/** Parse the user's reply to planDecisionPrompt. Returns undefined when the reply is unrelated. */
-export function parsePlanDecision(text: string): PlanDecisionChoice | undefined {
-	let body = text
-		.trim()
-		.replace(/^[\s"'`“”‘’]+/, "")
-		.replace(/^(?:请|麻烦|先|我要|我选|选择|那就)\s*/, "")
-		.trim()
-	let leadingAffirmative = false
-	const lead = body.match(/^(?:好的|好|可以|行|ok|okay)(?:[\s,，.。!！:：-]+|$)/i)
-	if (lead !== null) {
-		leadingAffirmative = true
-		body = body.slice(lead[0].length).trim()
-	}
-	if (body !== "") {
-		if (/^(?:3(?:\s*[.)、:：]|\s|$)|(?:stop|cancel|abort|end|no)\b|结束|不执行|不用|算了|取消|停止)/i.test(body)) {
-			return "stop"
-		}
-		if (/^(?:2(?:\s*[.)、:：]|\s|$)|(?:re-?plan|revise|rework)\b|重新规划|重规划|重新计划|再规划|调整计划|修改计划)/i.test(body)) {
-			return "replan"
-		}
-		if (/^(?:1(?:\s*[.)、:：]|\s|$)|(?:execute|run|go|proceed|yes|ok|okay|y)\b|执行|开始|继续|确认|可以|好的|好|行)/i.test(body)) {
-			return "execute"
-		}
-		return undefined
-	}
-	return leadingAffirmative ? "execute" : undefined
+Do NOT make any changes in this phase. When the plan is delivered, execution continues automatically from the plan; do not claim that execution has started yet.`
 }
 
 export function executionInstruction(): string {
 	return `[JEV EXECUTION PHASE]
-The user approved the plan and the read-only planning phase is complete; the full tool set is restored.
+The plan has been accepted and the read-only planning phase is complete; the full tool set is restored.
 Execute the plan above now, in this session:
 - follow the numbered plan in order
 - verify each step the way the plan promised
