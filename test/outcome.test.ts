@@ -129,6 +129,22 @@ describe("judgeOutcome", () => {
 		expect(state).toContain("failed")
 	})
 
+	it("includes the assistant's final response in the outcome evidence", async () => {
+		const decide = vi.fn(async (_request: unknown) => outcomeResponse("finish", 0.95))
+		const d = deps({ decide })
+		await judgeOutcome(
+			taskContext({
+				originalPrompt: "帮我生成一首古诗，给我看下，我满意了再落盘",
+				assistantResponse: "《山居秋晚》\n空山新雨洗清秋，\n你看这首是否满意？",
+				contextMessages: [],
+			}),
+			d,
+		)
+		const request = decide.mock.calls[0]![0] as { state: Record<string, unknown> }
+		expect(request.state["assistant_response"]).toContain("《山居秋晚》")
+		expect(request.state["assistant_response"]).toContain("你看这首是否满意")
+	})
+
 	it("stops correcting when the budget is exhausted", async () => {
 		const d = deps({ decide: vi.fn(async () => outcomeResponse("replan", 0.9)) })
 		const verdict = await judgeOutcome(taskContext({ correctionsUsed: 2 }), d)

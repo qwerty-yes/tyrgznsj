@@ -33,6 +33,8 @@ export interface OutcomeTaskContext {
 	phase: "direct" | "planning" | "executing" | "plan_only"
 	correctionsUsed: number
 	contextMessages: readonly EvidenceContextMessage[]
+	/** Text of the assistant's final response for this run. */
+	assistantResponse?: string
 	approvedActions: readonly string[]
 }
 
@@ -119,6 +121,7 @@ export async function judgeOutcome(task: OutcomeTaskContext, deps: OutcomeDeps):
 		originalPrompt: task.originalPrompt,
 		phase: task.phase,
 		contextMessages: task.contextMessages,
+		...(task.assistantResponse !== undefined ? { assistantResponse: task.assistantResponse } : {}),
 		gitDiffStat,
 		approvedActions: task.approvedActions,
 	})

@@ -47,6 +47,11 @@
   via a `noReply` prompt listing the decision points the task triggered, their
   confidence and effects (route, tier, task switch, permission, tool review,
   compaction, outcome/correction/escalation). It never alters governance.
+- Outcome evidence now includes the assistant's final response (`assistant_response`,
+  truncated and sensitive content omitted). Text-only deliverables and
+  preview-then-confirm requests (e.g. show a poem, write the file only after the
+  user approves) no longer look like missing evidence, so they settle as `finish`
+  instead of triggering retry corrections or premature side effects.
 - Plugin warnings (low-confidence route/tier fallbacks, model guards, injection
   failures) are written to `warnings-<session>.log` / `warnings.log` in the log
   directory instead of `console.warn`, so OpenCode no longer overlays them on

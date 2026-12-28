@@ -182,9 +182,39 @@ describe("buildOutcomeEvidence", () => {
 			originalPrompt: "task",
 			phase: "direct",
 			contextMessages: [],
+			assistantResponse: "   ",
 		})
 		expect(evidence).not.toHaveProperty("approved_operations")
 		expect(evidence).not.toHaveProperty("git_diff_stat")
+		expect(evidence).not.toHaveProperty("assistant_response")
+	})
+
+	it("includes the assistant's final response, truncated and with sensitive content omitted", () => {
+		const evidence = buildOutcomeEvidence({
+			originalPrompt: "write a poem",
+			phase: "direct",
+			contextMessages: [],
+			assistantResponse: "《山居秋晚》\n空山新雨洗清秋，\n你满意的话我再落盘。",
+		})
+		expect(evidence.assistant_response).toContain("《山居秋晚》")
+		expect(evidence.assistant_response).toContain("你满意的话我再落盘")
+
+		const long = buildOutcomeEvidence({
+			originalPrompt: "task",
+			phase: "direct",
+			contextMessages: [],
+			assistantResponse: "诗".repeat(TEXT_TRUNCATE_CHARS + 20),
+		})
+		expect(long.assistant_response?.length).toBeLessThanOrEqual(TEXT_TRUNCATE_CHARS + 20)
+		expect(long.assistant_response?.endsWith("…[truncated]")).toBe(true)
+
+		const sensitive = buildOutcomeEvidence({
+			originalPrompt: "task",
+			phase: "direct",
+			contextMessages: [],
+			assistantResponse: "Authorization: Bearer secret-token-123456",
+		})
+		expect(sensitive.assistant_response).toBe("Sensitive assistant response omitted")
 	})
 })
 

@@ -79,9 +79,9 @@ export const permissionQuestion: ChoiceQuestion = {
 /** Decision ④ — outcome action. */
 export const outcomeActionQuestion: ChoiceQuestion = {
 	type: "choice",
-	instructions: `Judge the original requested deliverable against the observed evidence. A plan task needs a complete plan; an implementation task needs the implementation. Unknown validation is not a passing test. ${EVIDENCE_GUARD}`,
+	instructions: `Judge the original requested deliverable against the observed evidence, including the assistant's final response. A plan task needs a complete plan; an implementation task needs the implementation. Unknown validation is not a passing test. When the user asked to preview, review or confirm before a deferred action (such as writing a file), delivering the preview and asking for confirmation is finish; do not require or perform the deferred action yet. ${EVIDENCE_GUARD}`,
 	criteria: {
-		finish: "Requested deliverable is complete, with no observed unresolved failure.",
+		finish: "Requested deliverable for this turn is complete, with no observed unresolved failure, or the requested preview was delivered and confirmation was requested.",
 		retry: "A focused correction or missing verification can complete the requested deliverable.",
 		replan: "The current approach is fundamentally wrong; reconsider the approach before continuing.",
 	},

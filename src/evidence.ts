@@ -174,6 +174,8 @@ export interface OutcomeEvidenceInput {
 	originalPrompt: string
 	phase: "direct" | "planning" | "executing" | "plan_only"
 	contextMessages: readonly EvidenceContextMessage[]
+	/** Text of the assistant's final response in the run being judged. */
+	assistantResponse?: string
 	/** Output of `git diff --stat` when enabled, already trimmed. */
 	gitDiffStat?: string
 	/** Short summaries of operations approved this task. */
@@ -184,6 +186,7 @@ export interface OutcomeEvidence {
 	task_prompt: string
 	phase: "direct" | "planning" | "executing" | "plan_only"
 	tool_evidence: ToolEvidenceEntry[]
+	assistant_response?: string
 	approved_operations?: string[]
 	git_diff_stat?: string
 }
@@ -193,6 +196,13 @@ export function buildOutcomeEvidence(input: OutcomeEvidenceInput): OutcomeEviden
 		task_prompt: truncateText(input.originalPrompt, TEXT_TRUNCATE_CHARS),
 		phase: input.phase,
 		tool_evidence: buildToolEvidence(input.contextMessages),
+	}
+	const assistantResponse = input.assistantResponse?.trim()
+	if (assistantResponse !== undefined && assistantResponse !== "") {
+		evidence.assistant_response = truncateText(
+			SENSITIVE_CONTENT_PATTERN.test(assistantResponse) ? "Sensitive assistant response omitted" : assistantResponse,
+			TEXT_TRUNCATE_CHARS,
+		)
 	}
 	if (input.approvedActions !== undefined && input.approvedActions.length > 0) {
 		evidence.approved_operations = input.approvedActions.map((action) => truncateText(action, 200))

@@ -1039,6 +1039,43 @@ describe("OpenCode V1 plugin wiring", () => {
 		expect(toggleOff.parts[0].text).toContain("demo mode: off")
 	})
 
+	it("passes the assistant's final response to the outcome judge so text-only deliverables can finish", async () => {
+		enableJev()
+		stubFetch([routeAnswers("direct", "normal"), outcomeAnswers("finish", "none", 4)])
+		const prompt = "帮我生成一首古诗，给我看下，我满意了再落盘"
+		const reply = "《山居秋晚》\n空山新雨洗清秋，\n一径松风入小楼。\n你看这首是否满意？满意的话我再落盘到 essay.txt。"
+		const messages = [
+			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: prompt }] },
+			{
+				info: { role: "assistant", time: { created: 2 }, providerID: "mock", modelID: "normal" },
+				parts: [{ type: "text", text: reply }],
+			},
+		]
+		const { hooks, client } = await setup({
+			messages,
+			providerList: {
+				all: [
+					{
+						id: "mock",
+						models: { small: { id: "small" }, normal: { id: "normal" }, strong: { id: "strong" } },
+					},
+				],
+				connected: ["mock"],
+			},
+		})
+
+		await hooks["chat.message"]({ sessionID: "s1" }, userMessage(prompt))
+		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+
+		const fetchMock = vi.mocked(globalThis.fetch)
+		expect(fetchMock.mock.calls).toHaveLength(2)
+		const outcomeBody = JSON.stringify(fetchMock.mock.calls[1]?.[1] ?? {})
+		expect(outcomeBody).toContain("assistant_response")
+		expect(outcomeBody).toContain("山居秋晚")
+		expect(outcomeBody).toContain("你看这首是否满意")
+		expect(client.promptCalls).toHaveLength(0)
+	})
+
 	it("writes route warnings to the warning log instead of the console", async () => {
 		enableJev()
 		stubFetch([routeAnswers("direct", "normal", 0.5)])

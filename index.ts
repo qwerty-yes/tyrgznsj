@@ -276,6 +276,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 				lastAssistantError: boolean
 				evidence: EvidenceContextMessage[]
 				assistantText: string
+				finalAssistantText: string
 				currentModelRef: string | undefined
 		  }
 		| undefined
@@ -299,6 +300,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 		let assistantCount = 0
 		let lastAssistantError = false
 		let assistantText = ""
+		let finalAssistantText = ""
 		let currentModelRef: string | undefined
 		for (const item of run) {
 			if (item.info.role !== "assistant") continue
@@ -308,8 +310,12 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 			if (typeof info.providerID === "string" && typeof info.modelID === "string") {
 				currentModelRef = `${info.providerID}:${info.modelID}`
 			}
+			let itemText = ""
 			for (const part of item.parts) {
-				if (part.type === "text" && typeof part.text === "string") assistantText += `${part.text}\n`
+				if (part.type === "text" && typeof part.text === "string") {
+					assistantText += `${part.text}\n`
+					itemText += `${part.text}\n`
+				}
 				if (part.type !== "tool") continue
 				const input = (part.state.input ?? {}) as Record<string, unknown>
 				evidence.push({
@@ -331,8 +337,9 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 					isError: !completed,
 				})
 			}
+			if (itemText.trim() !== "") finalAssistantText = itemText
 		}
-		return { assistantCount, lastAssistantError, evidence, assistantText, currentModelRef }
+		return { assistantCount, lastAssistantError, evidence, assistantText, finalAssistantText, currentModelRef }
 	}
 
 	/** Tool map for the read-only plan phases (best effort; inert on 1.19.x). */
@@ -548,6 +555,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 						phase: state.phase,
 						correctionsUsed: state.correctionsUsed,
 						contextMessages: run.evidence,
+						assistantResponse: run.finalAssistantText || run.assistantText,
 						approvedActions: entry.approvedActions,
 					},
 					{
