@@ -3,11 +3,13 @@ import {
 	consumeCorrection,
 	correctionsRemaining,
 	createTaskState,
+	escalateTier,
 	newTaskId,
 	restoreState,
 	toExecutingPhase,
 	toPlanOnlyPhase,
 	toPlanPhase,
+	withEscalatedTier,
 	type JevState,
 } from "../src/state.ts"
 
@@ -63,6 +65,23 @@ describe("state machine", () => {
 		expect(correctionsRemaining(state, 2)).toBe(1)
 		state = consumeCorrection(state)
 		expect(correctionsRemaining(state, 2)).toBe(0)
+	})
+
+	it("escalates one tier per correction and never exceeds the cap", () => {
+		expect(escalateTier("small", "strong")).toBe("normal")
+		expect(escalateTier("normal", "strong")).toBe("strong")
+		expect(escalateTier("strong", "strong")).toBe("strong")
+		expect(escalateTier("small", "normal")).toBe("normal")
+		expect(escalateTier("normal", "normal")).toBe("normal")
+		expect(escalateTier("strong", "normal")).toBe("strong")
+		expect(escalateTier("small", "small")).toBe("small")
+	})
+
+	it("withEscalatedTier updates the tier and remembered model reference", () => {
+		const next = withEscalatedTier(sampleState(), "strong", "mock:strong")
+		expect(next.tier).toBe("strong")
+		expect(next.lastSetModelId).toBe("mock:strong")
+		expect(next.taskId).toBe("t-1")
 	})
 
 	it("restores valid persisted state", () => {

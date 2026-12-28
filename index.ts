@@ -40,9 +40,11 @@ import { formatDecisionStats, summarizeDecisions } from "./src/stats.ts"
 import {
 	consumeCorrection,
 	createTaskState,
+	escalateTier,
 	toExecutingPhase,
 	toPlanOnlyPhase,
 	toPlanPhase,
+	withEscalatedTier,
 	type JevState,
 } from "./src/state.ts"
 
@@ -210,7 +212,13 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 
 	/** Tool evidence for the latest run (everything after the last user message). */
 	async function latestRunEvidence(sessionID: string): Promise<
-		| { assistantCount: number; lastAssistantError: boolean; evidence: EvidenceContextMessage[]; assistantText: string }
+		| {
+				assistantCount: number
+				lastAssistantError: boolean
+				evidence: EvidenceContextMessage[]
+				assistantText: string
+				currentModelRef: string | undefined
+		  }
 		| undefined
 	> {
 		const messages = await resultData<Array<{ info: Message; parts: Part[] }>>(
@@ -232,10 +240,15 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 		let assistantCount = 0
 		let lastAssistantError = false
 		let assistantText = ""
+		let currentModelRef: string | undefined
 		for (const item of run) {
 			if (item.info.role !== "assistant") continue
 			assistantCount += 1
 			lastAssistantError = item.info.error !== undefined
+			const info = item.info as { providerID?: unknown; modelID?: unknown }
+			if (typeof info.providerID === "string" && typeof info.modelID === "string") {
+				currentModelRef = `${info.providerID}:${info.modelID}`
+			}
 			for (const part of item.parts) {
 				if (part.type === "text" && typeof part.text === "string") assistantText += `${part.text}\n`
 				if (part.type !== "tool") continue
@@ -260,7 +273,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 				})
 			}
 		}
-		return { assistantCount, lastAssistantError, evidence, assistantText }
+		return { assistantCount, lastAssistantError, evidence, assistantText, currentModelRef }
 	}
 
 	/** Tool map for the read-only plan phases (best effort; inert on 1.19.x). */
@@ -271,6 +284,52 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 		const map: Record<string, boolean> = {}
 		for (const id of ids) map[id] = keep.has(id)
 		return map
+	}
+
+	/** Catalogue of configured models plus connected providers, from the host. */
+	async function providerModels(): Promise<{ available: ModelLike[]; connected: Set<string> }> {
+		const list = await resultData<ProviderListInfo>(client.provider.list())
+		const available: ModelLike[] = []
+		const connected = new Set(list?.connected ?? [])
+		if (list !== undefined) {
+			for (const provider of list.all) {
+				for (const model of Object.values(provider.models)) {
+					available.push({
+						providerID: provider.id,
+						id: model.id,
+						capabilities: { input: model.modalities?.input ?? ["text"] },
+						limit: { context: model.limit?.context },
+					})
+				}
+			}
+		}
+		return { available, connected }
+	}
+
+	/**
+	 * Outcome-driven corrections escalate the task's model tier by one step
+	 * (small→normal→strong), capped by OPENCODE_JEV_CORRECTION_MAX_TIER and
+	 * respecting manual-override / catalogue / auth guards.
+	 */
+	async function escalateOnCorrection(
+		sessionID: string,
+		state: JevState,
+		currentRef: string | undefined,
+	): Promise<{ state: JevState; escalated: boolean }> {
+		if (config === undefined || !config.correctionEscalation) return { state, escalated: false }
+		const nextTier = escalateTier(state.tier, config.correctionMaxTier)
+		if (nextTier === state.tier) return { state, escalated: false }
+		const { available, connected } = await providerModels()
+		const result = await applyTierSwitch({
+			targetRef: config.models[nextTier],
+			currentRef: currentRef ?? state.lastSetModelId,
+			lastSetModelId: state.lastSetModelId,
+			available,
+			setModel: async (model) => connected.has(model.providerID),
+			warn: (key, message) => warnOnce(sessionID, key, message),
+		})
+		if (!result.switched || result.modelRef === undefined) return { state, escalated: false }
+		return { state: withEscalatedTier(state, nextTier, result.modelRef), escalated: true }
 	}
 
 	/** Continue the session with a plugin prompt, on the task's routed model. */
@@ -340,9 +399,9 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 		entry.busy = true
 		try {
 			for (;;) {
-				const state = entry.task
+				const state: JevState | undefined = entry.task
 				if (state === undefined || entry.off) return
-				const taskId = state.taskId
+				const taskId: string = state.taskId
 
 				const run = await latestRunEvidence(sessionID)
 				if (run === undefined || run.assistantCount === 0 || run.lastAssistantError) {
@@ -448,9 +507,15 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 					return
 				}
 
-				const next = consumeCorrection(state)
+				const counted = consumeCorrection(state)
+				const escalation = await escalateOnCorrection(sessionID, counted, run.currentModelRef)
+				const next = escalation.state
 				entry.task = next
-				if (!(await injectPrompt(sessionID, verdict.message, next))) {
+				if (entry.task?.taskId !== taskId) return
+				const correctionPrompt = escalation.escalated
+					? `${verdict.message}\nModel tier was escalated from ${state.tier} to ${next.tier} for this correction.`
+					: verdict.message
+				if (!(await injectPrompt(sessionID, correctionPrompt, next))) {
 					entry.task = undefined
 					return
 				}
@@ -515,21 +580,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 				for (const note of decision.degradations) warnOnce(sessionID, note, note)
 
 				if (decision.switchTier) {
-					const list = await resultData<ProviderListInfo>(client.provider.list())
-					const available: ModelLike[] = []
-					const connected = new Set(list?.connected ?? [])
-					if (list !== undefined) {
-						for (const provider of list.all) {
-							for (const model of Object.values(provider.models)) {
-								available.push({
-									providerID: provider.id,
-									id: model.id,
-									capabilities: { input: model.modalities?.input ?? ["text"] },
-									limit: { context: model.limit?.context },
-								})
-							}
-						}
-					}
+					const { available, connected } = await providerModels()
 					const incoming = input.model
 					const currentRef = incoming !== undefined ? `${incoming.providerID}:${incoming.modelID}` : undefined
 					const result = await applyTierSwitch({

@@ -18,6 +18,8 @@ const CONFIG: JevConfig = {
 	maxCorrections: 2,
 	outcomeGitDiff: false,
 	planAutoExecute: true,
+	correctionEscalation: true,
+	correctionMaxTier: "strong",
 	logDir: "/tmp/.opencode-jev",
 }
 

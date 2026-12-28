@@ -7,8 +7,7 @@
  *   planning idle ── JEV outcome ──▶ revise | executing | finish
  *   direct/executing/plan_only idle ── JEV outcome ──▶ finish | retry | replan
  *
- * State is kept in memory per session and mirrored to plugin storage so it
- * survives an OpenCode server restart.
+ * State is kept in memory per session for the plugin process lifetime.
  */
 
 import type { Tier } from "./questions.ts"
@@ -70,6 +69,22 @@ export function consumeCorrection(state: JevState): JevState {
 
 export function correctionsRemaining(state: JevState, maxCorrections: number): number {
 	return Math.max(0, maxCorrections - state.correctionsUsed)
+}
+
+/**
+ * Step up one model tier for a correction, never going above `maxTier` and
+ * never downgrading a tier that is already at or above the cap.
+ */
+export function escalateTier(tier: JevTier, maxTier: JevTier): JevTier {
+	const index = TIERS.indexOf(tier)
+	const ceiling = TIERS.indexOf(maxTier)
+	if (index < 0 || ceiling <= index) return tier
+	return TIERS[Math.min(index + 1, ceiling)]!
+}
+
+/** Apply an escalated tier and model reference to the task state. */
+export function withEscalatedTier(state: JevState, tier: JevTier, modelRef: string): JevState {
+	return { ...state, tier, lastSetModelId: modelRef }
 }
 
 /** Type guard for state restored from plugin storage. */

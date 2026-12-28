@@ -10,6 +10,7 @@
 
 import { homedir } from "node:os"
 import { posix, win32 } from "node:path"
+import type { Tier } from "./questions.ts"
 
 export interface JevModels {
 	small: string
@@ -30,6 +31,10 @@ export interface JevConfig {
 	maxCorrections: number
 	outcomeGitDiff: boolean
 	planAutoExecute: boolean
+	/** Escalate the model tier on outcome-driven retry/replan corrections. */
+	correctionEscalation: boolean
+	/** Highest tier an escalation step may reach. */
+	correctionMaxTier: Tier
 	logDir: string
 }
 
@@ -179,6 +184,12 @@ export function loadConfig(options: LoadConfigOptions): ConfigResult {
 	// Hard cap: never allow more than 2 automatic corrections per task.
 	const maxCorrections = Math.min(correctionsRaw, MAX_CORRECTIONS_HARD_CAP)
 
+	const correctionMaxTierRaw = (env[`${ENV_PREFIX}CORRECTION_MAX_TIER`]?.trim().toLowerCase() ?? "") || "strong"
+	if (correctionMaxTierRaw !== "small" && correctionMaxTierRaw !== "normal" && correctionMaxTierRaw !== "strong") {
+		return unavailable(`jev: ${ENV_PREFIX}CORRECTION_MAX_TIER must be one of small, normal, strong`)
+	}
+	const correctionMaxTier: Tier = correctionMaxTierRaw
+
 	return {
 		config: {
 			url,
@@ -192,6 +203,8 @@ export function loadConfig(options: LoadConfigOptions): ConfigResult {
 			maxCorrections,
 			outcomeGitDiff: parseBoolean(env[`${ENV_PREFIX}OUTCOME_GIT_DIFF`], false),
 			planAutoExecute: parseBoolean(env[`${ENV_PREFIX}PLAN_AUTO_EXECUTE`], true),
+			correctionEscalation: parseBoolean(env[`${ENV_PREFIX}CORRECTION_ESCALATION`], true),
+			correctionMaxTier,
 			logDir: defaultLogDir(env, options.platform, options.homeDir),
 		},
 		unavailableReason: undefined,

@@ -175,7 +175,7 @@ Outcome 请求包含三题：
 纠正规则：
 
 - `finish`：清空任务状态并自然 settle；
-- `retry` / `replan` 且有预算：消费一次预算，用 `client.session.prompt()` 注入 `[jev correction …]` 并续跑；
+- `retry` / `replan` 且有预算：消费一次预算，用 `client.session.prompt()` 注入 `[jev correction …]` 并续跑；同时按 `OPENCODE_JEV_CORRECTION_ESCALATION`（默认开）把任务模型档位提升一档（`small → normal → strong`），不超过 `OPENCODE_JEV_CORRECTION_MAX_TIER`（默认 `strong`），并沿用手动接管、模型目录与鉴权保护；升级成功时纠正提示会附带说明，状态页脚和 `/jev stats` 的 tier 同步更新；
 - 预算耗尽：清空状态，并通过 `noReply` prompt 留下可见说明，不续跑；
 - planning 的 `finish`：推进到 executing，用执行指令续跑；
 - planning 的非明确成功：清空状态并通过 `noReply` prompt 说明未开始执行。
@@ -320,6 +320,8 @@ decisions-<sanitized-session-id>.jsonl
 | `OPENCODE_JEV_MAX_CORRECTIONS` | `2` | 任务共享预算，硬上限 2 |
 | `OPENCODE_JEV_OUTCOME_GIT_DIFF` | `false` | 是否发送 `git diff --stat` |
 | `OPENCODE_JEV_PLAN_AUTO_EXECUTE` | `true` | 计划通过后是否自动执行 |
+| `OPENCODE_JEV_CORRECTION_ESCALATION` | `true` | 纠正时是否自动提升模型档位 |
+| `OPENCODE_JEV_CORRECTION_MAX_TIER` | `strong` | 自动升级的最高档位（`small`/`normal`/`strong`） |
 | `OPENCODE_JEV_LOG_DIR` | 平台状态目录 | 覆盖日志目录 |
 
 命令与界面：
@@ -343,7 +345,7 @@ decisions-<sanitized-session-id>.jsonl
 - 配置无效时权限仍 fail-closed；
 - 路由与 tier 改写、规划只读阶段、phase gate 拦截与日志；
 - permission 的 allow/ask/deny、确定性规则和 JEV 裁决；
-- outcome 的 finish / 低置信 / 不可用 / 纠正预算；
+- outcome 的 finish / 低置信 / 不可用 / 纠正预算 / 纠正时档位升级及上限与关闭开关；
 - 规划阶段自愈（拦截指引、缺少计划证据时按预算提示、预算耗尽停止）；
 - `/jev`、`/jev stats`、`/jev off|on` 的命令注册与输出；
 - 子会话不治理、降级路径和敏感输入不外发。

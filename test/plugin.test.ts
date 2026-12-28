@@ -314,6 +314,101 @@ describe("OpenCode V1 plugin wiring", () => {
 		expect(command.parts[0].text).toContain("idle")
 	})
 
+	it("escalates the model tier when outcome judgment asks for a correction", async () => {
+		enableJev()
+		stubFetch([
+			routeAnswers("direct", "normal"),
+			outcomeAnswers("retry", "incomplete", 2),
+			outcomeAnswers("finish", "none", 4),
+		])
+		const messages = [
+			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "fix the bug" }] },
+			{
+				info: { role: "assistant", time: { created: 2 }, providerID: "mock", modelID: "normal" },
+				parts: [{ type: "text", text: "done" }],
+			},
+		]
+		const { hooks, client } = await setup({
+			messages,
+			providerList: {
+				all: [
+					{
+						id: "mock",
+						models: { small: { id: "small" }, normal: { id: "normal" }, strong: { id: "strong" } },
+					},
+				],
+				connected: ["mock"],
+			},
+		})
+
+		const chat = userMessage("fix the bug")
+		await hooks["chat.message"]({ sessionID: "s1" }, chat)
+		expect(chat.message.model).toEqual({ providerID: "mock", modelID: "normal" })
+
+		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+
+		expect(client.promptCalls).toHaveLength(1)
+		expect(client.promptCalls[0]?.body.model).toEqual({ providerID: "mock", modelID: "strong" })
+		expect(client.promptCalls[0]?.body.parts[0].text).toContain("Model tier was escalated from normal to strong")
+	})
+
+	it("respects the escalation cap and the disable switch", async () => {
+		enableJev()
+		process.env["OPENCODE_JEV_CORRECTION_MAX_TIER"] = "normal"
+		stubFetch([
+			routeAnswers("direct", "normal"),
+			outcomeAnswers("retry", "incomplete", 2),
+			outcomeAnswers("finish", "none", 4),
+		])
+		const messages = [
+			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "fix the bug" }] },
+			{
+				info: { role: "assistant", time: { created: 2 }, providerID: "mock", modelID: "normal" },
+				parts: [{ type: "text", text: "done" }],
+			},
+		]
+		const capped = await setup({
+			messages,
+			providerList: {
+				all: [
+					{
+						id: "mock",
+						models: { small: { id: "small" }, normal: { id: "normal" }, strong: { id: "strong" } },
+					},
+				],
+				connected: ["mock"],
+			},
+		})
+		await capped.hooks["chat.message"]({ sessionID: "s1" }, userMessage("fix the bug"))
+		await capped.hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+		expect(capped.client.promptCalls[0]?.body.model).toEqual({ providerID: "mock", modelID: "normal" })
+		expect(capped.client.promptCalls[0]?.body.parts[0].text).not.toContain("tier was escalated")
+
+		process.env["OPENCODE_JEV_CORRECTION_MAX_TIER"] = "strong"
+		process.env["OPENCODE_JEV_CORRECTION_ESCALATION"] = "false"
+		stubFetch([
+			routeAnswers("direct", "normal"),
+			outcomeAnswers("retry", "incomplete", 2),
+			outcomeAnswers("finish", "none", 4),
+		])
+		const disabled = await setup({
+			messages,
+			providerList: {
+				all: [
+					{
+						id: "mock",
+						models: { small: { id: "small" }, normal: { id: "normal" }, strong: { id: "strong" } },
+					},
+				],
+				connected: ["mock"],
+			},
+		})
+		await disabled.hooks["chat.message"]({ sessionID: "s2" }, userMessage("fix the bug", "s2"))
+		await disabled.hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s2" } } })
+		expect(disabled.client.promptCalls[0]?.body.model).toEqual({ providerID: "mock", modelID: "normal" })
+		expect(disabled.client.promptCalls[0]?.body.parts[0].text).not.toContain("tier was escalated")
+	})
+
 	it("notifies and does not execute when the plan is not accepted", async () => {
 		enableJev()
 		stubFetch([routeAnswers("plan_then_execute", "normal"), outcomeAnswers("finish", "none", 3, 0.4)])

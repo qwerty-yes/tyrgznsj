@@ -53,6 +53,8 @@ describe("loadConfig", () => {
 			maxCorrections: 2,
 			outcomeGitDiff: false,
 			planAutoExecute: true,
+			correctionEscalation: true,
+			correctionMaxTier: "strong",
 			logDir: "/home/test/.local/state/opencode-jev",
 			apiKey: "sk-test-key-0123456789",
 		})
@@ -97,6 +99,8 @@ describe("loadConfig", () => {
 			OPENCODE_JEV_MAX_CORRECTIONS: "1",
 			OPENCODE_JEV_OUTCOME_GIT_DIFF: "false",
 			OPENCODE_JEV_PLAN_AUTO_EXECUTE: "false",
+			OPENCODE_JEV_CORRECTION_ESCALATION: "false",
+			OPENCODE_JEV_CORRECTION_MAX_TIER: "normal",
 			OPENCODE_JEV_LOG_DIR: "/var/log/jev",
 		})
 		expect(config).toMatchObject({
@@ -109,6 +113,8 @@ describe("loadConfig", () => {
 			maxCorrections: 1,
 			outcomeGitDiff: false,
 			planAutoExecute: false,
+			correctionEscalation: false,
+			correctionMaxTier: "normal",
 			logDir: "/var/log/jev",
 		})
 	})
@@ -127,6 +133,12 @@ describe("loadConfig", () => {
 	it("rejects missing or malformed tier models", () => {
 		expect(load({ ...VALID_ENV, OPENCODE_JEV_MODEL_SMALL: undefined }).config).toBeUndefined()
 		expect(load({ ...VALID_ENV, OPENCODE_JEV_MODEL_STRONG: "no-colon" }).config).toBeUndefined()
+	})
+
+	it("rejects an unknown correction escalation cap", () => {
+		const { config, unavailableReason } = load({ ...VALID_ENV, OPENCODE_JEV_CORRECTION_MAX_TIER: "ultra" })
+		expect(config).toBeUndefined()
+		expect(unavailableReason).toContain("OPENCODE_JEV_CORRECTION_MAX_TIER")
 	})
 
 	it("hard-caps max corrections at 2 but rejects negatives", () => {

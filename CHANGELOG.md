@@ -22,6 +22,11 @@
 - `/jev` status/control command plus `/jev stats`, which aggregates the session's
   JSONL decision log into route, permission and outcome counts and JEV call,
   latency and token usage.
+- Adaptive model escalation on outcome corrections: each `retry`/`replan`
+  steps the task tier up one level (`small → normal → strong`), capped by
+  `OPENCODE_JEV_CORRECTION_MAX_TIER` and toggleable with
+  `OPENCODE_JEV_CORRECTION_ESCALATION`; manual override, catalogue and auth
+  guards still apply.
 - Per-session JSONL decision logs with redaction and restricted permissions.
 - Subagent sessions (with `parentID`) are not governed.
 - Unit tests for the pure decision modules, V1 plugin wiring tests, and a

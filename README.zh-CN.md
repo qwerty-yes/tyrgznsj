@@ -111,6 +111,8 @@ export OPENCODE_JEV_MODEL_STRONG="deepseek:deepseek-flash"
 | `OPENCODE_JEV_MAX_CORRECTIONS` | `2` | 自动纠正预算（硬上限 2） |
 | `OPENCODE_JEV_OUTCOME_GIT_DIFF` | `false` | 结果证据附带 `git diff --stat` |
 | `OPENCODE_JEV_PLAN_AUTO_EXECUTE` | `true` | 计划通过后自动继续执行 |
+| `OPENCODE_JEV_CORRECTION_ESCALATION` | `true` | 结果校验要求 `retry`/`replan` 时，纠正轮次自动升一档模型 |
+| `OPENCODE_JEV_CORRECTION_MAX_TIER` | `strong` | 自动升级可达到的最高档位（`small`/`normal`/`strong`） |
 | `OPENCODE_JEV_LOG_DIR` | 平台状态目录 | 每会话 JSONL 决策日志 |
 | `OPENCODE_JEV_ENABLED` | `true` | 设为 `false` 关闭远程决策 |
 
@@ -122,7 +124,7 @@ export OPENCODE_JEV_MODEL_STRONG="deepseek:deepseek-flash"
 - **规划阶段** — 只读指令追加到 `output.message.system`（OpenCode 会把 `message.system` 拼进请求的 system prompt），同时把非只读工具写进 `output.message.tools` 标记为禁用。`tool.execute.before` 用完整参数执行同一道门；shell 命令必须命中只读白名单。被拦下的调用会带上指引（让模型先以 `Plan:` 标题输出文字计划）；若规划阶段的一轮结束时没有任何计划证据，插件会按纠正预算把模型拉回只读计划指令，而不是直接判失败；预算耗尽则停下并留下 `[jev]` 说明。
 - **统计** — `/jev stats` 聚合本会话的 JSONL 决策日志：路由分布与档位跳过次数、权限 allow/ask/block 次数、结果判定的 finish/纠正/预算耗尽（按阶段拆分），以及 JEV 调用次数、平均/最大延迟和 token 用量。它直接读取日志文件，因此重启前的决策也计入。
 - **权限** — `tool.execute.before` 在工具自己的权限请求之前运行：阶段门、确定性硬拒绝、JEV 裁决都在这里完成。JEV `allow` 放行（若用户配置了原生提示，仍会提示）；`deny` 直接抛错阻断；`ask` 交给 OpenCode 原生权限提示。`permission.ask` 钩子也实现了，用于会触发它的其他 V1 版本，但 OpenCode 1.19.x 不会触发。
-- **结果校验** — `event: session.idle` 标记一轮结束。判定器读取 `client.session.messages()`，把最近一轮的工具 part 转成工具证据；`retry`/`replan` 时通过 `client.session.prompt()` 注入有界纠正。计划通过后会以执行指令在路由档位上继续。
+- **结果校验** — `event: session.idle` 标记一轮结束。判定器读取 `client.session.messages()`，把最近一轮的工具 part 转成工具证据；`retry`/`replan` 时通过 `client.session.prompt()` 注入有界纠正。每次纠正会把任务模型档位自动提升一档（`small → normal → strong`），不超过 `OPENCODE_JEV_CORRECTION_MAX_TIER`，并继续遵守手动接管、模型目录与鉴权保护；纠正请求使用升级后的模型。计划通过后会以执行指令在路由档位上继续。
 - **子代理** — 带 `parentID` 的子会话不治理，继承父会话的路由。
 
 ## 已知边界

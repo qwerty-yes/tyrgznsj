@@ -113,6 +113,8 @@ Model refs use `provider:modelId` (a colon; the model ID may itself contain `/`)
 | `OPENCODE_JEV_MAX_CORRECTIONS` | `2` | Automatic correction budget (hard cap 2) |
 | `OPENCODE_JEV_OUTCOME_GIT_DIFF` | `false` | Attach `git diff --stat` to outcome evidence |
 | `OPENCODE_JEV_PLAN_AUTO_EXECUTE` | `true` | Continue automatically after an accepted plan |
+| `OPENCODE_JEV_CORRECTION_ESCALATION` | `true` | On outcome `retry`/`replan`, move one model tier up for the correction |
+| `OPENCODE_JEV_CORRECTION_MAX_TIER` | `strong` | Highest tier an escalation step may reach (`small`/`normal`/`strong`) |
 | `OPENCODE_JEV_LOG_DIR` | platform state dir | Per-session JSONL decision logs |
 | `OPENCODE_JEV_ENABLED` | `true` | Set `false` to disable remote decisions |
 
@@ -124,7 +126,7 @@ Invalid configuration degrades instead of crashing: routing falls back to `direc
 - **Plan phase** — the read-only instruction is appended to `output.message.system` (OpenCode appends `message.system` to the request system prompt), and `output.message.tools` marks non-read tools as disabled. `tool.execute.before` enforces the same gate with full arguments; shell commands must match the read-only allowlist. A blocked call returns guidance telling the model to deliver the plan as text (`Plan:` header). If a planning run ends without any plan evidence, the governor nudges the model back onto the plan instruction (sharing the corrections budget) instead of rejecting it outright; when the budget is exhausted it stops and leaves a `[jev]` notice.
 - **Stats** — `/jev stats` aggregates the session's JSONL decision log: route distribution and tier skips, permission allow/ask/block counts, outcome finish/correction/budget outcomes by phase, plus JEV call count, latency and token usage. It reads the log file, so it also covers decisions made before a restart.
 - **Permission** — `tool.execute.before` runs before the tool's own permission request: it enforces the phase gate, deterministic hard-deny rules, and the JEV verdict. A JEV `allow` proceeds (OpenCode's own prompt still applies if configured); `deny` throws and blocks the call; `ask` falls through to OpenCode's native permission prompt. The `permission.ask` hook is also implemented for builds that fire it, but OpenCode 1.19.x does not.
-- **Outcome** — `event: session.idle` marks the end of a run. The judge reads `client.session.messages()`, converts the latest run's tool parts into tool evidence, and on `retry`/`replan` calls `client.session.prompt()` with a bounded correction. An accepted plan is continued with an execution prompt on the routed model.
+- **Outcome** — `event: session.idle` marks the end of a run. The judge reads `client.session.messages()`, converts the latest run's tool parts into tool evidence, and on `retry`/`replan` calls `client.session.prompt()` with a bounded correction. Each correction escalates the task's model tier by one step (`small → normal → strong`) up to `OPENCODE_JEV_CORRECTION_MAX_TIER`, honoring the same manual-override, catalogue and auth guards; the escalated model is used for the correction prompt. An accepted plan is continued with an execution prompt on the routed model.
 - **Subagents** — child sessions (those with a `parentID`) are not governed; they inherit the parent's routing.
 
 ## Limitations
