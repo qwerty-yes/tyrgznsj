@@ -24,15 +24,11 @@ export type PlanStrategy = "direct" | "plan_only" | "plan_then_execute"
 
 export type Tier = "small" | "normal" | "strong"
 
-export type TaskRelation = "continue_task" | "new_task" | "cancel_task"
-
 export type ToolReviewChoice = "continue" | "retry_tool" | "change_approach" | "stop"
 
 export const PLAN_STRATEGIES: readonly PlanStrategy[] = ["direct", "plan_only", "plan_then_execute"]
 
 export const TIERS: readonly Tier[] = ["small", "normal", "strong"]
-
-export const TASK_RELATIONS: readonly TaskRelation[] = ["continue_task", "new_task", "cancel_task"]
 
 export const TOOL_REVIEW_CHOICES: readonly ToolReviewChoice[] = ["continue", "retry_tool", "change_approach", "stop"]
 
@@ -103,19 +99,7 @@ export const outcomeIssueQuestion: ChoiceQuestion = {
 
 export const OUTCOME_ISSUES: readonly string[] = Object.keys(outcomeIssueQuestion.criteria)
 
-/** Decision ⑤ — does a new user message continue, replace or cancel the active task? */
-export const taskRelationQuestion: ChoiceQuestion = {
-	type: "choice",
-	instructions: `Compare the active task with the new user message. Decide whether the message continues that task, starts an unrelated task, or cancels the active task. ${EVIDENCE_GUARD}`,
-	criteria: {
-		continue_task:
-			"Message refines, corrects, adds detail to, or asks about the active task; keep its phase, plan, approved actions and correction budget.",
-		new_task: "Message requests something unrelated or a separate deliverable; abandon the previous task state.",
-		cancel_task: "User asks to cancel, stop or abandon the active task and does not want it continued.",
-	},
-}
-
-/** Decision ⑥ — next step after a suspicious or failed tool result. */
+/** Decision ⑤ — next step after a suspicious or failed tool result. */
 export const toolReviewQuestion: ChoiceQuestion = {
 	type: "choice",
 	instructions: `Review the failed tool result against the active task and choose the best next step for the agent. Prefer continue when the failure is harmless or informative. ${EVIDENCE_GUARD}`,

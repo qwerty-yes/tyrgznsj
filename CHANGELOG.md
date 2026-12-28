@@ -27,11 +27,7 @@
   `OPENCODE_JEV_CORRECTION_MAX_TIER` and toggleable with
   `OPENCODE_JEV_CORRECTION_ESCALATION`; manual override, catalogue and auth
   guards still apply.
-- Three additional decision points:
-  - Task switch (`chat.message` while a task is active): `continue_task` keeps
-    the task id, phase, plan excerpt, approved actions and correction budget
-    (and restores the routed model); `cancel_task` clears the task;
-    `new_task` or any degradation falls back to normal routing.
+- Two additional decision points:
   - Tool result review (`tool.execute.after`): deterministic prefilter for
     failed/suspicious results, sensitive outputs skipped, at most 4 JEV
     requests per user turn, non-`continue` guidance appended to the tool
@@ -40,13 +36,13 @@
     `[JEV CHECKPOINT]` block (task facts, original request, accepted plan
     excerpt, approved actions, phase constraints) so governance facts survive
     compaction; logged as `compaction`.
-- `/jev stats` now classifies `switch`, `tool_review` and `compaction`
+- `/jev stats` now classifies `tool_review` and `compaction`
   decisions (including degradations) alongside the original three kinds.
 - Demo mode (`/jev demo [on|off]`, bare `/jev demo` toggles; session-level, off
   by default): after each task settles, a `[jev demo]` notice block is appended
   via a `noReply` prompt listing the decision points the task triggered, their
-  confidence and effects (route, tier, task switch, permission, tool review,
-  compaction, outcome/correction/escalation). It never alters governance.
+  confidence and effects (route, tier, permission, tool review, compaction,
+  outcome/correction/escalation). It never alters governance.
 - Outcome evidence now includes the assistant's final response (`assistant_response`,
   truncated and sensitive content omitted). Text-only deliverables and
   preview-then-confirm requests (e.g. show a poem, write the file only after the

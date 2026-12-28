@@ -1,7 +1,7 @@
 /**
  * OpenCode Sentinel: JEV decision points for OpenCode (V1 plugin API, OpenCode 1.19.x).
  *
- * Seven decision points, mapped onto OpenCode's V1 plugin hooks:
+ * Six decision points, mapped onto OpenCode's V1 plugin hooks:
  *   1. route       — chat.message: plan_strategy + model tier, by rewriting
  *                    `output.message.model` for this run (no session-wide switch)
  *   2. plan phase  — chat.message: read-only instruction in `message.system` +
@@ -10,12 +10,9 @@
  *                    (JEV `ask` falls through to OpenCode's native prompt)
  *   4. outcome     — event `session.idle`: judge the finished run, then inject
  *                    a bounded correction and continue the same session
- *   5. task switch — chat.message: with an active task, decide whether the new
- *                    message continues it (keeping phase/plan/budget), replaces
- *                    it, or cancels it
- *   6. tool review — tool.execute.after: failed/suspicious tool output gets a
+ *   5. tool review — tool.execute.after: failed/suspicious tool output gets a
  *                    JEV next-step hint appended in the same run
- *   7. compaction  — experimental.session.compacting: append a governance
+ *   6. compaction  — experimental.session.compacting: append a governance
  *                    checkpoint so task state, plan and budget survive compaction
  *
  * State lives in memory per session (the V1 plugin API has no storage hook).
@@ -48,7 +45,6 @@ import {
 import { formatDecisionStats, summarizeDecisions } from "./src/stats.ts"
 import {
 	consumeCorrection,
-	continueTaskState,
 	createTaskState,
 	escalateTier,
 	toExecutingPhase,
@@ -58,7 +54,6 @@ import {
 	withPlanExcerpt,
 	type JevState,
 } from "./src/state.ts"
-import { decideTaskSwitch } from "./src/switch.ts"
 import {
 	decideToolReview,
 	MAX_TOOL_REVIEWS_PER_RUN,
@@ -686,7 +681,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 			}
 		},
 
-		// ── Decisions 1 + 2 + 5: route, tier, read-only plan phase, task switch ──
+		// ── Decisions 1 + 2: route, tier, read-only plan phase ────────────────
 		async "chat.message"(input, output) {
 			const sessionID = input.sessionID
 			const entry = runtime(sessionID)
@@ -702,88 +697,9 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 			entry.toolReviews = []
 
 			const previous = entry.task
-			let pendingSwitchDemo: string | undefined
-			if (previous !== undefined && config !== undefined && jev !== undefined) {
-				const relation = await decideTaskSwitch(
-					jev.decide,
-					config,
-					{
-						taskId: previous.taskId,
-						phase: previous.phase,
-						originalPrompt: previous.originalPrompt,
-						correctionsUsed: previous.correctionsUsed,
-					},
-					text,
-				)
-				logDecision(sessionID, {
-					decisionKind: "switch",
-					taskId: previous.taskId,
-					questions: ["task_relation"],
-					effective:
-						relation.degradedReason !== undefined
-							? `${relation.relation} (degraded: ${relation.degradedReason})`
-							: relation.relation,
-					...(relation.degradedReason === undefined && relation.confidence !== undefined
-						? {
-								answers: {
-									task_relation: { type: "choice", value: relation.relation, confidence: relation.confidence },
-								},
-							}
-						: {}),
-					...(relation.errorReason !== undefined ? { error: relation.errorReason } : {}),
-					...(relation.latencyMs !== undefined ? { latencyMs: relation.latencyMs } : {}),
-					...(relation.usage !== undefined ? { usage: relation.usage } : {}),
-				})
-				const relationText =
-					relation.degradedReason !== undefined
-						? `new_task（降级：${relation.degradedReason}）`
-						: `${relation.relation}${formatConfidence(relation.confidence)}`
-
-				// A concurrent idle settlement may have cleared or replaced the task.
-				if (entry.task?.taskId === previous.taskId && relation.degradedReason === undefined) {
-					if (relation.relation === "cancel_task") {
-						recordDemo(entry, `任务切换 → ${relationText}：取消当前任务`)
-						entry.task = undefined
-						entry.approvedActions = []
-						return
-					}
-					if (relation.relation === "continue_task") {
-						recordDemo(entry, `任务切换 → ${relationText}：续接当前任务，保留阶段/计划/纠正预算`)
-						const continued = continueTaskState(previous, text)
-						if (continued.lastSetModelId !== undefined) {
-							const { available, connected } = await providerModels()
-							const incoming = input.model ?? output.message.model
-							const currentRef =
-								incoming !== undefined ? `${incoming.providerID}:${incoming.modelID}` : undefined
-							const restored = await applyTierSwitch({
-								targetRef: config.models[continued.tier],
-								currentRef,
-								lastSetModelId: continued.lastSetModelId,
-								available,
-								requiresImage: partsRequireImage(output.parts),
-								setModel: async (model) => {
-									if (!connected.has(model.providerID)) return false
-									output.message.model = { providerID: model.providerID, modelID: model.id }
-									return true
-								},
-								warn: (key, message) => warnOnce(sessionID, key, message),
-							})
-							if (restored.switched && restored.modelRef !== undefined) {
-								continued.lastSetModelId = restored.modelRef
-								recordDemo(entry, `模型档位 → ${continued.tier}：续接时恢复模型 ${restored.modelRef}`)
-							}
-						}
-						entry.task = continued
-						await applyPlanInstructions(continued, output)
-						return
-					}
-				}
-				pendingSwitchDemo = `任务切换 → ${relationText}：按新任务处理`
-			}
 
 			// A new task starts with a fresh demo transcript.
 			entry.demoEvents = []
-			recordDemo(entry, pendingSwitchDemo)
 
 			let state = createTaskState(text, previous?.tier ?? "normal", previous?.lastSetModelId)
 			let routeLogged = false
@@ -996,7 +912,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 			}
 		},
 
-		// ── Decision 6: tool result review (same run) ─────────────────────────
+		// ── Decision 5: tool result review (same run) ─────────────────────────
 		async "tool.execute.after"(input, output) {
 			const entry = runtime(input.sessionID)
 			if (entry.off) return
@@ -1062,7 +978,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 			entry.toolReviews.push(`${input.tool}:${review.choice}`)
 		},
 
-		// ── Decision 7: preserve governance state across compaction ───────────
+		// ── Decision 6: preserve governance state across compaction ───────────
 		async "experimental.session.compacting"(input, output) {
 			const entry = sessions.get(input.sessionID)
 			if (entry === undefined || entry.off || entry.task === undefined) return

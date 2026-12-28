@@ -48,9 +48,8 @@ opencode-sentinel/
 | 只读规划阶段 | `"chat.message"` + `"tool.execute.before"` | 向 `output.message.system` 注入只读指令、在 `message.tools` 标记禁用；由 `tool.execute.before` 强制拦截 |
 | `permission.action` | `"tool.execute.before"`（辅以 `"permission.ask"`） | 阶段门、确定性规则、JEV 裁决；`ask` 交给宿主原生提示 |
 | `outcome` | `event` → `"session.idle"` | 校验计划或最终交付物；用 `client.session.prompt()` 注入纠正并续跑 |
-| `task_relation` | 已有活动任务时的 `"chat.message"` | 判断新消息是续接、替换还是取消当前任务（见 §15.1） |
-| `tool_review` | `"tool.execute.after"` | 对失败/可疑工具结果给出下一步指引并追加到输出（见 §15.2） |
-| 压缩检查点 | `"experimental.session.compacting"` | 向压缩上下文追加治理检查点（见 §15.3） |
+| `tool_review` | `"tool.execute.after"` | 对失败/可疑工具结果给出下一步指引并追加到输出（见 §15.1） |
+| 压缩检查点 | `"experimental.session.compacting"` | 向压缩上下文追加治理检查点（见 §15.2） |
 | 状态 | 内存 `Map<sessionID, SessionRuntime>` | V1 无存储钩子，server 重启后从头开始 |
 
 核心生命周期事实：
@@ -307,10 +306,9 @@ decisions-<sanitized-session-id>.jsonl
 
 非决策类告警（路由/档位低置信降级、模型目录/鉴权跳过、计划未交付、注入失败等）不打印到控制台，而是以纯文本追加到同目录的告警日志：每会话 `warnings-<sanitized-session-id>.log`，无会话的启动告警（如远程决策未配置）写入 `warnings.log`；同样强制 `0600` 权限，写入失败静默忽略。
 
-`decisionKind` 取值：`route`、`permission`、`outcome`、`switch`、`tool_review`、`compaction`。扩展种类的 `effective` 约定：
+`decisionKind` 取值：`route`、`permission`、`outcome`、`tool_review`、`compaction`。扩展种类的 `effective` 约定：
 
-- `switch`：`continue_task` / `new_task` / `cancel_task`，降级时追加 ` (degraded: <reason>)`；
-- `tool_review`：`continue` / `retry_tool` / `change_approach` / `stop`，降级时同样追加 ` (degraded: <reason>)`；
+- `tool_review`：`continue` / `retry_tool` / `change_approach` / `stop`，降级时追加 ` (degraded: <reason>)`；
 - `compaction`：`preserved`（本地确定性决策，无远程请求）。
 
 ## 12. 配置
@@ -359,10 +357,9 @@ decisions-<sanitized-session-id>.jsonl
 - permission 的 allow/ask/deny、确定性规则和 JEV 裁决；
 - outcome 的 finish / 低置信 / 不可用 / 纠正预算 / 纠正时档位升级及上限与关闭开关；
 - 规划阶段自愈（拦截指引、缺少计划证据时按预算提示、预算耗尽停止）；
-- 任务关系 continue/new/cancel、低置信降级新建与状态日志；
 - 工具复核的失败预筛、敏感跳过、去重、每回合 4 次上限、指引追加与降级不改输出；
 - 压缩检查点内容（阶段、请求、计划摘录、批准操作）与 off / 无任务时跳过；
-- 演示模式默认静默、`/jev demo` 开关与状态显示、任务 settle 后 `[jev demo]` 块包含触发的决策点与效果、取消任务在下一次 idle 输出；
+- 演示模式默认静默、`/jev demo` 开关与状态显示、任务 settle 后 `[jev demo]` 块包含触发的决策点与效果；
 - `/jev`、`/jev stats`、`/jev off|on`、`/jev demo` 的命令注册与输出；
 - 子会话不治理、降级路径和敏感输入不外发。
 
@@ -382,21 +379,12 @@ decisions-<sanitized-session-id>.jsonl
 
 ## 15. 扩展决策点
 
-### 15.1 任务切换/续接（`chat.message`）
-
-已有活动任务时，新用户消息先询问 `task_relation`（`continue_task` / `new_task` / `cancel_task`），阈值复用 `routeConfidence`。外发 state 仅含 `active_task`（task_id、phase、corrections_used、脱敏截断的 original_prompt）与脱敏截断的新消息。
-
-- `continue_task`（置信达标）：保留 taskId、phase、tier、纠正预算、`planExcerpt` 与已批准操作；把新消息以 `Follow-up:` 追加到 `originalPrompt`（总长上限 4000）；若 `lastSetModelId` 存在则按同一套手动接管/目录/鉴权保护恢复路由模型；若仍在规划阶段则重新注入只读指令与工具映射。
-- `cancel_task`（置信达标）：清空任务状态与已批准操作，不新建任务、不路由。
-- `new_task` 或任何降级（低置信、请求失败、答案缺失）：按原逻辑走新建任务路由，并在日志中记录降级原因。
-- 每个真实用户回合会重置工具复核预算与去重集合；插件注入的 `[jev ...]` 文本不触发任务切换。
-
-### 15.2 工具结果复核（`tool.execute.after`）
+### 15.1 工具结果复核（`tool.execute.after`）
 
 确定性预筛先于远程调用：跳过只读/UI 工具；命中非零退出码（`exitCode`/`exit_code`/`exit`）或失败模式（`exit code N`、`command failed`、行首 error/fatal/panic/exception/traceback、常见错误类型与 `ENOENT`/`EACCES` 等、`command not found`、`N failed`）才进入复核。输出含凭据上下文（私钥头、bearer、authorization 头）时整条丢弃不上送；否则按密钥字面量擦除并截断至 1200 字符。
 
 每个用户回合最多 4 次 JEV 请求，按 `callID` 去重；阈值复用 `outcomeConfidence`。外发 state：`active_task`（task_id、phase、original_prompt）+ `tool_result`（tool、脱敏参数、标题、输出、可选 exit_code、prior_reviews）。结论为 `continue` / `retry_tool` / `change_approach` / `stop`；非 `continue` 的指引以 `\n\n` 追加到 `output.output`，模型在同一轮立即可见。失败或低置信降级为 `continue`，不修改输出。
 
-### 15.3 压缩检查点（`experimental.session.compacting`）
+### 15.2 压缩检查点（`experimental.session.compacting`）
 
 本地确定性决策，无远程请求：存在活动任务且未 `/jev off` 时，向 `output.context` 追加 `[JEV CHECKPOINT - preserve across compaction]` 块，包含 task/phase/tier/纠正进度、脱敏截断的原始请求（600）、`plan_to_preserve`（已接受的计划摘录，1200；规划通过并进入执行时保存）、最近 8 条已批准操作（各 120）以及当前阶段约束（规划阶段强调只读，否则强调完成前不得标记结束）。每次压缩记一条 `compaction` / `preserved` 日志；无任务或 off 时不注入也不记日志。

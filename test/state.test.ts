@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest"
 import {
 	consumeCorrection,
-	continueTaskState,
 	correctionsRemaining,
 	createTaskState,
 	escalateTier,
@@ -84,25 +83,6 @@ describe("state machine", () => {
 		expect(next.tier).toBe("strong")
 		expect(next.lastSetModelId).toBe("mock:strong")
 		expect(next.taskId).toBe("t-1")
-	})
-
-	it("continueTaskState appends a follow-up and keeps identity, phase, budget and plan", () => {
-		const base: JevState = {
-			...toPlanPhase({ ...sampleState(), correctionsUsed: 1 }, "plan_then_execute"),
-			lastSetModelId: "mock:normal",
-			planExcerpt: "Plan: 1. do it",
-		}
-		const continued = continueTaskState(base, "also add tests")
-		expect(continued.taskId).toBe(base.taskId)
-		expect(continued.phase).toBe("planning")
-		expect(continued.tier).toBe(base.tier)
-		expect(continued.correctionsUsed).toBe(1)
-		expect(continued.lastSetModelId).toBe("mock:normal")
-		expect(continued.planExcerpt).toBe("Plan: 1. do it")
-		expect(continued.originalPrompt).toBe("fix the login bug\nFollow-up: also add tests")
-
-		const long = continueTaskState(base, "y".repeat(5000))
-		expect(long.originalPrompt.length).toBe(4000)
 	})
 
 	it("withPlanExcerpt trims, bounds and ignores empty plans", () => {

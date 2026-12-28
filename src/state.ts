@@ -69,17 +69,7 @@ export function consumeCorrection(state: JevState): JevState {
 	return { ...state, correctionsUsed: state.correctionsUsed + 1 }
 }
 
-const MAX_CONTINUED_PROMPT_CHARS = 4000
 const MAX_PLAN_EXCERPT_CHARS = 1200
-
-/** Keep the same task id, phase, plan and corrections budget when the user follows up. */
-export function continueTaskState(state: JevState, message: string): JevState {
-	const combined = `${state.originalPrompt}\nFollow-up: ${message}`
-	return {
-		...state,
-		originalPrompt: combined.length > MAX_CONTINUED_PROMPT_CHARS ? combined.slice(0, MAX_CONTINUED_PROMPT_CHARS) : combined,
-	}
-}
 
 /** Store a bounded plan excerpt for compaction checkpoints. */
 export function withPlanExcerpt(state: JevState, plan: string): JevState {
