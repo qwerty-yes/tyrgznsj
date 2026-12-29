@@ -149,7 +149,6 @@ npm install
 - macOS / Linux 示例：`/Users/you/plugins/tyrgznsj`。
 - Windows 示例：`C:/opencode-plugins/tyrgznsj`，或写成 `C:\\opencode-plugins\\tyrgznsj`（JSON 中反斜杠要写两个）。
 - 注意路径要指向仓库文件夹本身，不是里面的 `src` 目录，也不是它的上一级目录。
-- 也可以把整个仓库复制到工作区的 `.opencode/plugin/sentinel/`，然后填写复制后的绝对路径。
 
 使用 `plugin`（单数）；`plugins` 是 V2 配置键，OpenCode 1.19.x 会忽略。本地绝对路径、`file://` URL 或已发布的 npm 包名均可。
 

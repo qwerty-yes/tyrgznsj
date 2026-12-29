@@ -149,7 +149,6 @@ Replace `/absolute/path/to/tyrgznsj` with the **absolute plugin directory path p
 - macOS / Linux example: `/Users/you/plugins/tyrgznsj`.
 - Windows example: `C:/opencode-plugins/tyrgznsj`, or `C:\\opencode-plugins\\tyrgznsj` (backslashes must be escaped in JSON).
 - Point to the repository folder itself, not its `src` subdirectory and not its parent directory.
-- Alternatively, copy the whole repository into `.opencode/plugin/sentinel/` in your workspace and use that copied folder's absolute path.
 
 Use `plugin` (singular); `plugins` is the V2 key and is ignored by OpenCode 1.19.x. An absolute local path, a `file://` URL or a published npm package name all work.
 
