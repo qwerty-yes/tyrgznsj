@@ -105,7 +105,7 @@ Chain: hard deny `hard_deny` → access gate `permission_gate` → deterministic
 
 ## Install
 
-Requires **OpenCode 1.19.x** (V1 plugin API) and **Node.js 22+**.
+Requires **OpenCode 1.19.x** (V1 plugin API), **Node.js 22+**, and an OpenCode configured to use a **DeepSeek** model.
 
 **1. Clone the repository and install dependencies:**
 
@@ -153,18 +153,28 @@ Replace `/absolute/path/to/tyrgznsj` with the **absolute plugin directory path p
 
 Use `plugin` (singular); `plugins` is the V2 key and is ignored by OpenCode 1.19.x. An absolute local path, a `file://` URL or a published npm package name all work.
 
-**3. Configure the JEV endpoint and credential** (example uses an Aliyun Bailian System One endpoint):
+**3. Configure the models and JEV credential**:
+
+- **OpenCode chat model**: must be a **DeepSeek** model (the plugin maps tiers to DeepSeek's reasoning effort variants `low` / `high` / `max`); pick a DeepSeek model in OpenCode with `/models` after startup.
+- **Decision model**: uses the **Aliyun Bailian System One** endpoint.
+- There is only one configuration method: set environment variables **temporarily** in the same terminal session that launches `opencode` (they expire when the terminal closes and are not written to any config file).
+
+macOS / Linux:
 
 ```bash
+export DEEPSEEK_API_KEY="your-deepseek-api-key"
 export OPENCODE_JEV_API_KEY="your-api-key"
 export OPENCODE_JEV_URL="https://<workspace-id>.<region>.maas.aliyuncs.com/compatible-mode/v1/systemone"
 export OPENCODE_JEV_MODEL="decision-model"
+```
 
-# Optional: override tier → reasoning-effort mapping (defaults small=low / normal=high / strong=max)
-# Values must be variant names in the current model catalogue
-# export OPENCODE_JEV_VARIANT_SMALL="low"
-# export OPENCODE_JEV_VARIANT_NORMAL="high"
-# export OPENCODE_JEV_VARIANT_STRONG="max"
+Windows PowerShell:
+
+```powershell
+$env:DEEPSEEK_API_KEY = "your-deepseek-api-key"
+$env:OPENCODE_JEV_API_KEY = "your-api-key"
+$env:OPENCODE_JEV_URL = "https://<workspace-id>.<region>.maas.aliyuncs.com/compatible-mode/v1/systemone"
+$env:OPENCODE_JEV_MODEL = "decision-model"
 ```
 
 Environment variables are read when the plugin loads; restart OpenCode after changing them.

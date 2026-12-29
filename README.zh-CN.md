@@ -105,7 +105,7 @@ session.idle → 结果校验
 
 ## 安装
 
-需要 **OpenCode 1.19.x**（V1 插件 API）和 **Node.js 22+**。
+需要 **OpenCode 1.19.x**（V1 插件 API）、**Node.js 22+**，以及使用 **DeepSeek** 模型的 OpenCode。
 
 **1. 拉取仓库并安装依赖：**
 
@@ -153,18 +153,28 @@ npm install
 
 使用 `plugin`（单数）；`plugins` 是 V2 配置键，OpenCode 1.19.x 会忽略。本地绝对路径、`file://` URL 或已发布的 npm 包名均可。
 
-**3. 配置 JEV 接口与凭据**（以阿里百炼 System One 为例）：
+**3. 配置模型与 JEV 接口凭据**：
+
+- **OpenCode 对话模型**：需使用 **DeepSeek** 模型（插件按 DeepSeek 的思考强度 `low` / `high` / `max` 映射档位），启动后在 OpenCode 中用 `/models` 选择 DeepSeek 模型。
+- **决策模型**：使用**阿里百炼 System One** 接口。
+- 配置方式只有一种：在启动 `opencode` 的同一个终端会话里**临时**设置环境变量（关闭终端即失效，不写入任何配置文件）。
+
+macOS / Linux：
 
 ```bash
+export DEEPSEEK_API_KEY="your-deepseek-api-key"
 export OPENCODE_JEV_API_KEY="your-api-key"
 export OPENCODE_JEV_URL="https://<workspace-id>.<region>.maas.aliyuncs.com/compatible-mode/v1/systemone"
 export OPENCODE_JEV_MODEL="decision-model"
+```
 
-# 可选：覆盖档位 → 思考强度映射（默认 small=low / normal=high / strong=max）
-# 取值必须是当前模型 variants 中的名称
-# export OPENCODE_JEV_VARIANT_SMALL="low"
-# export OPENCODE_JEV_VARIANT_NORMAL="high"
-# export OPENCODE_JEV_VARIANT_STRONG="max"
+Windows PowerShell：
+
+```powershell
+$env:DEEPSEEK_API_KEY = "your-deepseek-api-key"
+$env:OPENCODE_JEV_API_KEY = "your-api-key"
+$env:OPENCODE_JEV_URL = "https://<workspace-id>.<region>.maas.aliyuncs.com/compatible-mode/v1/systemone"
+$env:OPENCODE_JEV_MODEL = "decision-model"
 ```
 
 环境变量在插件加载时读取，修改后需重启 OpenCode。
