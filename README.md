@@ -107,22 +107,51 @@ Chain: hard deny `hard_deny` → access gate `permission_gate` → deterministic
 
 Requires **OpenCode 1.19.x** (V1 plugin API) and **Node.js 22+**.
 
-**1. Install dependencies:**
+**1. Clone the repository and install dependencies:**
+
+Clone the repository (skip `git clone` if you already downloaded it or have a local checkout), then **enter the repository directory containing `package.json`** and install dependencies.
+
+macOS / Linux:
 
 ```bash
+git clone https://github.com/qwerty-yes/tyrgznsj.git
+cd tyrgznsj
 npm install
+pwd
 ```
 
-**2. Register the plugin in `opencode.json(c)`** (global or project config):
+Windows PowerShell:
+
+```powershell
+git clone https://github.com/qwerty-yes/tyrgznsj.git
+cd tyrgznsj
+npm install
+(Get-Location).Path
+```
+
+- Clone it anywhere you like; the only requirement is that `npm install` runs in the directory containing `package.json`.
+- After installation, a `node_modules/` directory appears inside that directory.
+- The final `pwd` / `(Get-Location).Path` output is the absolute plugin path to use in the next step (if your repository folder has a different name, use the actual folder path).
+
+**2. Register the plugin in `opencode.json(c)`:**
+
+Add the following to the `opencode.json` or `opencode.jsonc` used by OpenCode (either in the project root or in the global config):
 
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["/absolute/path/to/opencode-sentinel"]
+  "plugin": ["/absolute/path/to/tyrgznsj"]
 }
 ```
 
-Use `plugin` (singular); `plugins` is the V2 key and is ignored by OpenCode 1.19.x. A local directory, `file://` URL or npm package name all work. You can also copy the directory into `.opencode/plugin/sentinel/` and reference it there.
+Replace `/absolute/path/to/tyrgznsj` with the **absolute plugin directory path printed in step 1**; that directory must contain `package.json` and `index.ts`:
+
+- macOS / Linux example: `/Users/you/plugins/tyrgznsj`.
+- Windows example: `C:/opencode-plugins/tyrgznsj`, or `C:\\opencode-plugins\\tyrgznsj` (backslashes must be escaped in JSON).
+- Point to the repository folder itself, not its `src` subdirectory and not its parent directory.
+- Alternatively, copy the whole repository into `.opencode/plugin/sentinel/` in your workspace and use that copied folder's absolute path.
+
+Use `plugin` (singular); `plugins` is the V2 key and is ignored by OpenCode 1.19.x. An absolute local path, a `file://` URL or a published npm package name all work.
 
 **3. Configure the JEV endpoint and credential** (example uses an Aliyun Bailian System One endpoint):
 

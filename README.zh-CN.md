@@ -107,22 +107,51 @@ session.idle → 结果校验
 
 需要 **OpenCode 1.19.x**（V1 插件 API）和 **Node.js 22+**。
 
-**1. 安装依赖：**
+**1. 拉取仓库并安装依赖：**
+
+先克隆仓库（已经下载或已有本地仓库可跳过 `git clone`），然后**进入包含 `package.json` 的仓库目录**安装依赖。
+
+macOS / Linux：
 
 ```bash
+git clone https://github.com/qwerty-yes/tyrgznsj.git
+cd tyrgznsj
 npm install
+pwd
 ```
 
-**2. 注册插件到 `opencode.json(c)`**（全局或项目配置均可）：
+Windows PowerShell：
+
+```powershell
+git clone https://github.com/qwerty-yes/tyrgznsj.git
+cd tyrgznsj
+npm install
+(Get-Location).Path
+```
+
+- 可以把仓库克隆到任意目录；关键是 `npm install` 必须在包含 `package.json` 的目录中执行。
+- 安装完成后该目录下会出现 `node_modules/`。
+- 最后一条 `pwd` / `(Get-Location).Path` 输出的路径，就是下一步要填进配置的插件绝对路径（如果你的仓库目录叫别的名字，以实际目录名为准）。
+
+**2. 注册插件到 `opencode.json(c)`：**
+
+在 OpenCode 使用的 `opencode.json` 或 `opencode.jsonc` 中写入以下配置（项目根目录或全局配置均可）：
 
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["/absolute/path/to/opencode-sentinel"]
+  "plugin": ["/absolute/path/to/tyrgznsj"]
 }
 ```
 
-使用 `plugin`（单数）；`plugins` 是 V2 配置键，OpenCode 1.19.x 会忽略。本地目录、`file://` URL 或 npm 包名均可。也可以把目录复制到 `.opencode/plugin/sentinel/` 后引用。
+把 `/absolute/path/to/tyrgznsj` 替换成上一步输出的**插件目录绝对路径**，该目录必须包含 `package.json` 和 `index.ts`：
+
+- macOS / Linux 示例：`/Users/you/plugins/tyrgznsj`。
+- Windows 示例：`C:/opencode-plugins/tyrgznsj`，或写成 `C:\\opencode-plugins\\tyrgznsj`（JSON 中反斜杠要写两个）。
+- 注意路径要指向仓库文件夹本身，不是里面的 `src` 目录，也不是它的上一级目录。
+- 也可以把整个仓库复制到工作区的 `.opencode/plugin/sentinel/`，然后填写复制后的绝对路径。
+
+使用 `plugin`（单数）；`plugins` 是 V2 配置键，OpenCode 1.19.x 会忽略。本地绝对路径、`file://` URL 或已发布的 npm 包名均可。
 
 **3. 配置 JEV 接口与凭据**（以阿里百炼 System One 为例）：
 
