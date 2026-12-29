@@ -2,22 +2,56 @@
 
 ## Unreleased
 
+- Replaced the narrow shell allowlists in the permission gate with directional
+  command analysis (`src/command-effects.ts`). `read_only` now blocks only
+  write-related calls (write tools, write-like custom tools, file-writing shell
+  commands, redirections, inline script writes) and allows arbitrary read-only
+  shell commands, pipelines, PowerShell read cmdlets/projections and Python/Node
+  read probes (e.g. `Get-ChildItem -Force -File | ForEach-Object { $_.Name }`,
+  `python -c "...find_spec..."`, `[Console]::OutputEncoding=...; ...`).
+  `write_only` blocks only read-related calls (read tools, read shell commands,
+  inline script reads) and lets writes/neutral operations continue to JEV
+  adjudication. Unknown non-opposite-direction tools pass to the normal
+  permission chain instead of failing closed. The permission gate applies only
+  to the first reply of a task (all tool calls in that reply); after the first
+  `session.idle` it closes, so outcome-driven correction continuations are no
+  longer restricted by it (hard denies and regular permission checks still run).
+- Added a response-pace preference gate `response_pace` (`normal` / `urgent`
+  / `unhurried`) asked alongside `access_mode` and `tier` in the same JEV
+  request. `normal` adds no instruction; `urgent` and `unhurried` append
+  `[JEV RESPONSE PACE ...]` instructions to `message.system` that change answer
+  style/verbosity only (never tier, access, safety or verification; explicit
+  user format requests win). Low confidence (new
+  `OPENCODE_JEV_PACE_CONFIDENCE`, default `0.8`), missing answers or request
+  failure fall back to `normal`. Task state stores `responsePace`; `/jev`,
+  decision logs, demo output and `/jev stats` (`response pace:` counts) show it.
+- Replaced `plan_strategy` (and all planning phases) with a task-level
+  permission gate `access_mode`: `default` (read + write), `read_only`
+  (blocks write-related calls only) and `write_only` (blocks read-related calls
+  only). Read/neutral tools and non-writing shell commands work in `read_only`;
+  writes and neutral tools continue to JEV adjudication in `write_only`.
+  `access_mode` and `tier` share
+  one JEV request; low confidence, missing answers or request failure fall back
+  to `default`. Restricted modes append a `[JEV ACCESS MODE ...]` instruction
+  to `message.system`. Permission flow is now hard-deny → permission gate →
+  deterministic rules → JEV adjudication; gate blocks log as
+  `block (permission_gate)` and cannot be overridden by JEV `allow`.
+- Removed the planning phases `planning` / `executing` / `plan_only`, the
+  read-only plan instruction, execution instruction, plan self-healing and
+  automatic plan-to-execution continuation, along with `correctionPhase`, the
+  outcome planning branch, `phase_gate` logs and stats `by phase`.
 - Model tier now changes reasoning effort instead of switching models:
   `chat.message` records the task `variant` and writes `output.message.variant`
   (defaults `small → low`, `normal → high`, `strong → max`, overridable with
   `OPENCODE_JEV_VARIANT_SMALL/NORMAL/STRONG`); `chat.params` merges the
   variant's option fragment into each model request (e.g. `reasoningEffort`),
-  and injected continuation / correction prompts carry the same `variant`.
+  and injected correction prompts carry the same `variant`.
   `OPENCODE_JEV_MODEL_*` and the model-switch guards are removed. If the
   current model's catalogue lists `variants` without the target one, the current
   reasoning effort is kept and a warning is logged.
-- Restored `plan_then_execute` (replacing `plan_ask_execute`): after an accepted
-  plan the task moves straight to `executing` and `client.session.prompt()`
-  injects a `[JEV EXECUTION PHASE]` instruction carrying the task variant; there
-  is no confirmation dialog, popup plugin or `[jev plan]` reply parsing.
-- `plan_strategy` and `tier` criteria sent to JEV now spell out what each
-  choice means (with concrete examples), so routine text tasks can be
-  classified consistently rather than relying on coding-only wording.
+- `access_mode` and `tier` criteria sent to JEV spell out what each choice
+  means (with concrete examples), so routine text tasks can be classified
+  consistently rather than relying on coding-only wording.
 - Removed the `tool_review` (`tool.execute.after`) and compaction checkpoint
   (`experimental.session.compacting`) decision points, along with their stats
   and log fields and the `planExcerpt` state field.

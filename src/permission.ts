@@ -1,11 +1,12 @@
 /**
  * Decision ③ — permission adjudication in `tool.execute.before` (docs/design.md §6).
  *
- * Three layers:
- *  0. phase gate — read-only phases allow only read-only tools / safe shell;
- *  1. deterministic rules — hard-deny patterns, builtin read tools, and the
- *     task-approved list (no JEV call);
- *  2. JEV adjudication — allow / deny / ask. `ask` is handed back to OpenCode's
+ * Layers:
+ *  0. hard-deny rules — dangerous shell commands are blocked first;
+ *  1. permission gate — the task access mode restricts read/write tools and shell
+ *     (blocks only; allowed write calls continue to adjudication);
+ *  2. deterministic rules — builtin read tools and the task-approved list (no JEV call);
+ *  3. JEV adjudication — allow / deny / ask. `ask` is handed back to OpenCode's
  *     native permission prompt.
  *
  * This is workflow control, not a security sandbox: the plugin runs in the
@@ -14,6 +15,7 @@
 
 import type { JevClient, JevDecideRequest, JevResponse } from "./client.ts"
 import { JevError } from "./client.ts"
+import { isReadRelatedCommand, isWriteRelatedCommand } from "./command-effects.ts"
 import {
 	redactSensitiveKeys,
 	scrubSecretLiterals,
@@ -22,8 +24,7 @@ import {
 	truncateText,
 } from "./evidence.ts"
 import type { DecisionLogEntry } from "./log.ts"
-import { permissionQuestion } from "./questions.ts"
-import type { JevPhase } from "./state.ts"
+import { permissionQuestion, type AccessMode } from "./questions.ts"
 
 export interface PermissionCall {
 	toolName: string
@@ -32,9 +33,9 @@ export interface PermissionCall {
 
 export interface PermissionTaskContext {
 	taskId: string
-	phase: JevPhase
+	accessMode: AccessMode
 	originalPrompt: string
-	/** Summaries of operations approved in this task (evidence for layer 2). */
+	/** Summaries of operations approved in this task (evidence for JEV adjudication). */
 	approvedActions: readonly string[]
 }
 
@@ -82,110 +83,136 @@ export const HARD_DENY_PATTERNS: readonly RegExp[] = [
 /** Layer 1 always-allow builtin read tools (plus the interactive questionnaire, which only asks the user). */
 export const BUILTIN_READ_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "glob", "find", "ls", "list", "question", "questionnaire"])
 
-/** Tools allowed during read-only phases (layer 0), shell gated by isSafeCommand. */
-const PHASE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
+/** Built-in read tools (blocked by the write-only permission gate). */
+export const ACCESS_READ_TOOLS: ReadonlySet<string> = new Set([
 	"read",
 	"grep",
 	"glob",
 	"find",
 	"ls",
 	"list",
-	"question",
-	"questionnaire",
 	"pwd",
+	"webfetch",
+	"websearch",
+	"codesearch",
 ])
 
-/** Shell-style tools whose command is checked by the allowlist / hard-deny rules. */
+const READ_TOOL_HINT: ReadonlySet<string> = new Set([
+	"read", "grep", "glob", "find", "ls", "list", "pwd", "get", "fetch", "search", "web",
+	"webfetch", "websearch", "codesearch", "view", "show", "stat", "info", "query", "describe",
+	"inspect", "browse", "scrape", "cat", "open",
+])
+
+const WRITE_TOOL_HINT: ReadonlySet<string> = new Set([
+	"write", "edit", "patch", "multiedit", "create", "update", "delete", "remove", "rename", "move",
+	"copy", "append", "insert", "replace", "save", "upload", "mkdir", "touch", "commit", "push",
+	"publish", "apply",
+])
+
+function toolNameTokens(toolName: string): string[] {
+	return toolName.toLowerCase().split(/[^a-z0-9]+/).filter((token) => token.length > 0)
+}
+
+function isReadLikeTool(toolName: string): boolean {
+	if (ACCESS_READ_TOOLS.has(toolName)) return true
+	return toolNameTokens(toolName).some((token) => READ_TOOL_HINT.has(token))
+}
+
+function isWriteLikeTool(toolName: string): boolean {
+	if (ACCESS_WRITE_TOOLS.has(toolName)) return true
+	return toolNameTokens(toolName).some((token) => WRITE_TOOL_HINT.has(token))
+}
+
+/** Built-in write tools (blocked by the read-only permission gate). */
+export const ACCESS_WRITE_TOOLS: ReadonlySet<string> = new Set([
+	"write",
+	"edit",
+	"patch",
+	"multiedit",
+	"apply_patch",
+	"notebookedit",
+])
+
+/** Interaction-only tools allowed under both restricted access modes. */
+export const ACCESS_NEUTRAL_TOOLS: ReadonlySet<string> = new Set([
+	"question",
+	"questionnaire",
+	"todo",
+	"todowrite",
+	"todoread",
+])
+
+/** Shell-style tools whose command is inspected for read/write intent. */
 const SHELL_TOOL_NAMES: ReadonlySet<string> = new Set(["bash", "powershell", "shell"])
 
-// Read-only bash allowlist used during planning phases.
-const SAFE_PATTERNS: readonly RegExp[] = [
-	/^\s*cat\b/,
-	/^\s*head\b/,
-	/^\s*tail\b/,
-	/^\s*less\b/,
-	/^\s*more\b/,
-	/^\s*grep\b/,
-	/^\s*find\b/,
-	/^\s*ls\b/,
-	/^\s*pwd\b/,
-	/^\s*echo\b/,
-	/^\s*printf\b/,
-	/^\s*wc\b/,
-	/^\s*sort\b/,
-	/^\s*uniq\b/,
-	/^\s*diff\b/,
-	/^\s*file\b/,
-	/^\s*stat\b/,
-	/^\s*du\b/,
-	/^\s*df\b/,
-	/^\s*tree\b/,
-	/^\s*which\b/,
-	/^\s*whereis\b/,
-	/^\s*type\b/,
-	// No env/printenv: dumping KEY=value environment text would flow into JEV
-	// evidence as plain strings that key redaction cannot catch.
-	/^\s*uname\b/,
-	/^\s*whoami\b/,
-	/^\s*id\b/,
-	/^\s*date\b/,
-	/^\s*cal\b/,
-	/^\s*uptime\b/,
-	/^\s*ps\b/,
-	/^\s*git\s+(status|log|diff|show|branch|remote|config\s+--get)/i,
-	/^\s*git\s+ls-/i,
-	/^\s*npm\s+(list|ls|view|info|search|outdated|audit)/i,
-	/^\s*yarn\s+(list|info|why|audit)/i,
-	/^\s*node\s+--version/i,
-	/^\s*python\s+--version/i,
-	/^\s*jq\b/,
-	/^\s*sed\s+-n/i,
-	/^\s*awk\b/,
-	/^\s*rg\b/,
-	/^\s*fd\b/,
-	/^\s*bat\b/,
-]
+export { isReadRelatedCommand, isWriteRelatedCommand }
 
-const DESTRUCTIVE_PATTERNS: readonly RegExp[] = [
-	/\brm\b/i,
-	/\brmdir\b/i,
-	/\bmv\b/i,
-	/\bcp\b/i,
-	/\bmkdir\b/i,
-	/\btouch\b/i,
-	/\bchmod\b/i,
-	/\bchown\b/i,
-	/\bchgrp\b/i,
-	/\bln\b/i,
-	/\btee\b/i,
-	/\btruncate\b/i,
-	/\bdd\b/i,
-	/\bshred\b/i,
-	/(^|[^<])>(?!>)/,
-	/>>/,
-	/\bnpm\s+(install|uninstall|update|ci|link|publish)/i,
-	/\byarn\s+(add|remove|install|publish)/i,
-	/\bpnpm\s+(add|remove|install|publish)/i,
-	/\bpip\s+(install|uninstall)/i,
-	/\bapt(-get)?\s+(install|remove|purge|update|upgrade)/i,
-	/\bbrew\s+(install|uninstall|upgrade)/i,
-	/\bgit\s+(add|commit|push|pull|merge|rebase|reset|checkout|branch\s+-[dD]|stash|cherry-pick|revert|tag|init|clone)/i,
-	/\bsudo\b/i,
-	/\bsu\b/i,
-	/\bkill\b/i,
-	/\bpkill\b/i,
-	/\bkillall\b/i,
-	/\breboot\b/i,
-	/\bshutdown\b/i,
-	/\bsystemctl\s+(start|stop|restart|enable|disable)/i,
-	/\bservice\s+\S+\s+(start|stop|restart)/i,
-	/\b(vim?|nano|emacs|code|subl)\b/i,
-]
+export type AccessGateDecision = "allow" | "pass" | "block"
 
-export function isSafeCommand(command: string): boolean {
-	const isDestructive = DESTRUCTIVE_PATTERNS.some((p) => p.test(command))
-	const isSafe = SAFE_PATTERNS.some((p) => p.test(command))
-	return !isDestructive && isSafe
+export interface AccessGateResult {
+	decision: AccessGateDecision
+	reason?: string
+}
+
+/**
+ * Task-level permission gate. `default` passes every call through to the
+ * regular permission layers. `read_only` blocks only write-related calls;
+ * `write_only` blocks only read-related calls. Non-opposing writes in
+ * write-only mode still continue to the regular permission adjudication.
+ */
+export function evaluateAccessGate(call: PermissionCall, accessMode: AccessMode): AccessGateResult {
+	if (accessMode === "default") return { decision: "pass" }
+
+	if (accessMode === "read_only") {
+		if (ACCESS_NEUTRAL_TOOLS.has(call.toolName) || ACCESS_READ_TOOLS.has(call.toolName)) {
+			return { decision: "allow" }
+		}
+		if (SHELL_TOOL_NAMES.has(call.toolName)) {
+			const command = bashCommandOf(call.input)
+			if (command === undefined) {
+				return { decision: "block", reason: "JEV: task is read-only; shell command is missing or unreadable" }
+			}
+			if (isWriteRelatedCommand(command)) {
+				return {
+					decision: "block",
+					reason: `JEV: task is read-only; command is write-related and not allowed: ${truncateText(command, 200)}`,
+				}
+			}
+			return { decision: "allow" }
+		}
+		if (isWriteLikeTool(call.toolName)) {
+			return {
+				decision: "block",
+				reason: `JEV: task is read-only; tool '${call.toolName}' is write-related and not allowed`,
+			}
+		}
+		if (isReadLikeTool(call.toolName)) return { decision: "allow" }
+		// Unknown non-write tools continue through the normal permission chain.
+		return { decision: "pass" }
+	}
+
+	if (ACCESS_NEUTRAL_TOOLS.has(call.toolName)) return { decision: "allow" }
+	if (SHELL_TOOL_NAMES.has(call.toolName)) {
+		const command = bashCommandOf(call.input)
+		if (command === undefined) {
+			return { decision: "block", reason: "JEV: task is write-only; shell command is missing or unreadable" }
+		}
+		if (isReadRelatedCommand(command)) {
+			return {
+				decision: "block",
+				reason: `JEV: task is write-only; command is read-related and not allowed: ${truncateText(command, 200)}`,
+			}
+		}
+		return { decision: "pass" }
+	}
+	if (isReadLikeTool(call.toolName)) {
+		return {
+			decision: "block",
+			reason: `JEV: task is write-only; tool '${call.toolName}' is read-related and not allowed`,
+		}
+	}
+	// Writes and unknown non-read tools continue through the normal permission chain.
+	return { decision: "pass" }
 }
 
 /** Key identifying "same tool with same normalized input" for task approval. */
@@ -251,32 +278,7 @@ export async function adjudicate(
 		})
 	}
 
-	// Layer 0 — phase gate. During read-only phases this layer is complete:
-	// tools cannot write, and bash is restricted to the read-only allowlist.
-	if (task.phase === "planning" || task.phase === "plan_only") {
-		if (PHASE_READ_ONLY_TOOLS.has(call.toolName)) {
-			log("allow (read-only phase, builtin read tool)")
-			return ALLOW("phase_gate")
-		}
-		if (SHELL_TOOL_NAMES.has(call.toolName)) {
-			const command = bashCommandOf(call.input)
-			if (command !== undefined && isSafeCommand(command)) {
-				log("allow (read-only phase, allowlisted command)")
-				return ALLOW("phase_gate")
-			}
-			const verdict = BLOCK(
-				"phase_gate",
-				`JEV: plan phase is read-only; command is not on the read-only allowlist: ${truncateText(command ?? "", 200)}`,
-			)
-			log(`block (${verdict.source})`)
-			return verdict
-		}
-		const verdict = BLOCK("phase_gate", `JEV: plan phase is read-only; tool '${call.toolName}' is disabled`)
-		log(`block (${verdict.source})`)
-		return verdict
-	}
-
-	// Layer 1 — deterministic rules.
+	// Layer 0 — hard-deny rules always run before the permission gate.
 	if (SHELL_TOOL_NAMES.has(call.toolName)) {
 		const command = bashCommandOf(call.input)
 		if (command !== undefined && isHardDenied(command)) {
@@ -288,6 +290,21 @@ export async function adjudicate(
 			return verdict
 		}
 	}
+
+	// Layer 1 — permission gate (task access mode). Allowed write calls fall
+	// through to the regular permission layers; blocked calls never reach JEV.
+	const gate = evaluateAccessGate(call, task.accessMode)
+	if (gate.decision === "allow") {
+		log(`allow (${task.accessMode === "read_only" ? "read-only" : "write-only"} gate)`)
+		return ALLOW("permission_gate")
+	}
+	if (gate.decision === "block") {
+		const verdict = BLOCK("permission_gate", gate.reason ?? "JEV: blocked by the task permission gate")
+		log(`block (${verdict.source})`)
+		return verdict
+	}
+
+	// Layer 2 — deterministic rules.
 	if (BUILTIN_READ_TOOLS.has(call.toolName)) {
 		log("allow (builtin read tool)")
 		return ALLOW("builtin_allow")
@@ -301,7 +318,7 @@ export async function adjudicate(
 	const sensitive = sensitivePermissionInput(call, secretLiterals)
 	const sanitizedInput = sanitizedPermissionInput(call, secretLiterals)
 
-	// Layer 2 — JEV adjudication. Every outgoing task prompt is scrubbed, the
+	// Layer 3 — JEV adjudication. Every outgoing task prompt is scrubbed, the
 	// same invariant as the route and outcome paths.
 	const request: JevDecideRequest = {
 		state: {

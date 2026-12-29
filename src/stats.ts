@@ -15,9 +15,10 @@ export interface DecisionStats {
 		outcome: number
 	}
 	route: {
-		direct: number
-		planOnly: number
-		planThenExecute: number
+		default: number
+		readOnly: number
+		writeOnly: number
+		pace: { normal: number; urgent: number; unhurried: number }
 		tierKept: number
 		unavailable: number
 	}
@@ -30,8 +31,6 @@ export interface DecisionStats {
 		contextTooLarge: number
 		corrections: number
 		budgetExhausted: number
-		planning: number
-		executing: number
 	}
 	jev: {
 		calls: number
@@ -47,7 +46,14 @@ export function summarizeDecisions(entries: readonly DecisionLogEntry[]): Decisi
 	const stats: DecisionStats = {
 		total: entries.length,
 		byKind: { route: 0, permission: 0, outcome: 0 },
-		route: { direct: 0, planOnly: 0, planThenExecute: 0, tierKept: 0, unavailable: 0 },
+		route: {
+			default: 0,
+			readOnly: 0,
+			writeOnly: 0,
+			pace: { normal: 0, urgent: 0, unhurried: 0 },
+			tierKept: 0,
+			unavailable: 0,
+		},
 		permission: { allow: 0, ask: 0, deny: 0 },
 		outcome: {
 			finish: 0,
@@ -57,8 +63,6 @@ export function summarizeDecisions(entries: readonly DecisionLogEntry[]): Decisi
 			contextTooLarge: 0,
 			corrections: 0,
 			budgetExhausted: 0,
-			planning: 0,
-			executing: 0,
 		},
 		jev: { calls: 0, avgLatencyMs: undefined, maxLatencyMs: undefined, inputTokens: 0, outputTokens: 0 },
 		errors: 0,
@@ -82,10 +86,13 @@ export function summarizeDecisions(entries: readonly DecisionLogEntry[]): Decisi
 				stats.route.unavailable += 1
 				continue
 			}
-			const [strategyPart = "", tierPart = ""] = effective.split(",").map((part) => part.trim())
-			if (strategyPart === "direct") stats.route.direct += 1
-			else if (strategyPart === "plan_only") stats.route.planOnly += 1
-			else if (strategyPart === "plan_then_execute") stats.route.planThenExecute += 1
+			const [accessPart = "", tierPart = "", pacePart = ""] = effective.split(",").map((part) => part.trim())
+			if (accessPart === "default") stats.route.default += 1
+			else if (accessPart === "read_only") stats.route.readOnly += 1
+			else if (accessPart === "write_only") stats.route.writeOnly += 1
+			if (pacePart === "normal") stats.route.pace.normal += 1
+			else if (pacePart === "urgent") stats.route.pace.urgent += 1
+			else if (pacePart === "unhurried") stats.route.pace.unhurried += 1
 			if (tierPart.includes("kept current")) stats.route.tierKept += 1
 		} else if (entry.decisionKind === "permission") {
 			stats.byKind.permission += 1
@@ -94,8 +101,6 @@ export function summarizeDecisions(entries: readonly DecisionLogEntry[]): Decisi
 			else if (effective.startsWith("block")) stats.permission.deny += 1
 		} else if (entry.decisionKind === "outcome") {
 			stats.byKind.outcome += 1
-			if (entry.correctionPhase === "planning") stats.outcome.planning += 1
-			else stats.outcome.executing += 1
 			if (effective.startsWith("correct")) stats.outcome.corrections += 1
 			else if (effective.includes("corrections budget exhausted")) stats.outcome.budgetExhausted += 1
 			else if (effective === "settle (finish)") stats.outcome.finish += 1
@@ -116,8 +121,9 @@ export function formatDecisionStats(stats: DecisionStats, footer?: string): stri
 		stats.jev.calls > 0 ? `avg ${stats.jev.avgLatencyMs}ms, max ${stats.jev.maxLatencyMs}ms` : "none"
 	const lines = [
 		`[jev] JEV stats: ${stats.total} decisions (route ${stats.byKind.route}, permission ${stats.byKind.permission}, outcome ${stats.byKind.outcome}) | JEV calls ${stats.jev.calls} (${latency}; in ${stats.jev.inputTokens} tok, out ${stats.jev.outputTokens} tok)`,
-		`[jev] routes: direct ${stats.route.direct}, plan_only ${stats.route.planOnly}, plan_then_execute ${stats.route.planThenExecute}, tier kept ${stats.route.tierKept}, degraded ${stats.route.unavailable} | permissions: allow ${stats.permission.allow}, ask ${stats.permission.ask}, block ${stats.permission.deny}`,
-		`[jev] outcomes: finish ${stats.outcome.finish}, low-confidence ${stats.outcome.lowConfidence}, corrections ${stats.outcome.corrections}, budget-exhausted ${stats.outcome.budgetExhausted}, invalid ${stats.outcome.invalid}, unavailable ${stats.outcome.unavailable}, too-large ${stats.outcome.contextTooLarge} | by phase: planning ${stats.outcome.planning}, executing ${stats.outcome.executing}${stats.errors > 0 ? ` | errors ${stats.errors}` : ""}`,
+		`[jev] routes: default ${stats.route.default}, read_only ${stats.route.readOnly}, write_only ${stats.route.writeOnly}, tier kept ${stats.route.tierKept}, degraded ${stats.route.unavailable} | permissions: allow ${stats.permission.allow}, ask ${stats.permission.ask}, block ${stats.permission.deny}`,
+		`[jev] response pace: normal ${stats.route.pace.normal}, urgent ${stats.route.pace.urgent}, unhurried ${stats.route.pace.unhurried}`,
+		`[jev] outcomes: finish ${stats.outcome.finish}, low-confidence ${stats.outcome.lowConfidence}, corrections ${stats.outcome.corrections}, budget-exhausted ${stats.outcome.budgetExhausted}, invalid ${stats.outcome.invalid}, unavailable ${stats.outcome.unavailable}, too-large ${stats.outcome.contextTooLarge}${stats.errors > 0 ? ` | errors ${stats.errors}` : ""}`,
 	]
 	if (footer !== undefined && footer !== "") lines.push(`[jev] ${footer}`)
 	return lines.join("\n")

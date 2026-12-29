@@ -10,13 +10,13 @@ describe("demo summary formatting", () => {
 
 	it("builds the demo block with one bullet per triggered decision point", () => {
 		const summary = formatDemoSummary([
-			"规划策略 → direct（置信 0.96）：直接执行",
+			"权限门 → read_only（置信 0.96）：仅允许读取，禁止修改",
 			"结果校验 → settle (finish)（action 置信 0.99）：任务完成",
 		])
 		expect(summary).toBe(
 			[
 				"[jev demo] 演示模式 · 本次任务触发的决策点：",
-				"- 规划策略 → direct（置信 0.96）：直接执行",
+				"- 权限门 → read_only（置信 0.96）：仅允许读取，禁止修改",
 				"- 结果校验 → settle (finish)（action 置信 0.99）：任务完成",
 			].join("\n"),
 		)

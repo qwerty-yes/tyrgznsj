@@ -1,18 +1,15 @@
 /**
- * Task state machine (docs/design.md §3).
+ * Task state (docs/design.md §3).
  *
  * One task spans one or more OpenCode model runs:
  *
- *   prompt admitted ── route ──▶ direct | plan_only | planning
- *   planning idle ── JEV outcome ──▶ revise | executing | finish
- *   direct/executing/plan_only idle ── JEV outcome ──▶ finish | retry | replan
+ *   prompt admitted ── route ──▶ accessMode + responsePace + tier
+ *   idle ── JEV outcome ──▶ finish | retry | replan (bounded corrections)
  *
  * State is kept in memory per session for the plugin process lifetime.
  */
 
-import type { Tier } from "./questions.ts"
-
-export type JevPhase = "direct" | "planning" | "executing" | "plan_only"
+import { ACCESS_MODES, RESPONSE_PACES, type AccessMode, type ResponsePace, type Tier } from "./questions.ts"
 
 /** Canonical tier union lives in questions.ts; re-exported for state consumers. */
 export type JevTier = Tier
@@ -21,14 +18,14 @@ export interface JevState {
 	schemaVersion: 1
 	taskId: string
 	originalPrompt: string
-	phase: JevPhase
+	accessMode: AccessMode
+	responsePace: ResponsePace
 	tier: JevTier
 	correctionsUsed: number
 	/** Reasoning-effort variant applied to this task, when OpenCode supports it. */
 	variant?: string
 }
 
-const PHASES: readonly JevPhase[] = ["direct", "planning", "executing", "plan_only"]
 const TIERS: readonly JevTier[] = ["small", "normal", "strong"]
 
 export function newTaskId(): string {
@@ -36,31 +33,23 @@ export function newTaskId(): string {
 	return `t${Date.now().toString(36)}-${random}`
 }
 
-export function createTaskState(originalPrompt: string, tier: JevTier, variant?: string): JevState {
+export function createTaskState(
+	originalPrompt: string,
+	accessMode: AccessMode,
+	tier: JevTier,
+	variant?: string,
+	responsePace: ResponsePace = "normal",
+): JevState {
 	return {
 		schemaVersion: 1,
 		taskId: newTaskId(),
 		originalPrompt,
-		phase: "direct",
+		accessMode,
+		responsePace,
 		tier,
 		correctionsUsed: 0,
 		...(variant !== undefined ? { variant } : {}),
 	}
-}
-
-/** Enter a read-only plan phase. */
-export function toPlanPhase(state: JevState, strategy: "plan_only" | "plan_then_execute"): JevState {
-	return { ...state, phase: strategy === "plan_only" ? "plan_only" : "planning" }
-}
-
-/** Accepted plan delivered → executing transition. */
-export function toExecutingPhase(state: JevState): JevState {
-	return { ...state, phase: "executing" }
-}
-
-/** Degrade to plan_only (used when auto-execution is unavailable). */
-export function toPlanOnlyPhase(state: JevState): JevState {
-	return { ...state, phase: "plan_only" }
 }
 
 export function consumeCorrection(state: JevState): JevState {
@@ -94,7 +83,14 @@ export function restoreState(data: unknown): JevState | undefined {
 	if (raw["schemaVersion"] !== undefined && raw["schemaVersion"] !== 1) return undefined
 	if (typeof raw["taskId"] !== "string" || raw["taskId"] === "") return undefined
 	if (typeof raw["originalPrompt"] !== "string") return undefined
-	if (typeof raw["phase"] !== "string" || !PHASES.includes(raw["phase"] as JevPhase)) return undefined
+	if (typeof raw["accessMode"] !== "string" || !ACCESS_MODES.includes(raw["accessMode"] as AccessMode)) return undefined
+	if (
+		raw["responsePace"] !== undefined &&
+		(typeof raw["responsePace"] !== "string" || !RESPONSE_PACES.includes(raw["responsePace"] as ResponsePace))
+	) {
+		return undefined
+	}
+	const responsePace: ResponsePace = (raw["responsePace"] as ResponsePace | undefined) ?? "normal"
 	if (typeof raw["tier"] !== "string" || !TIERS.includes(raw["tier"] as JevTier)) return undefined
 	if (typeof raw["correctionsUsed"] !== "number" || !Number.isInteger(raw["correctionsUsed"]) || raw["correctionsUsed"] < 0) {
 		return undefined
@@ -104,7 +100,8 @@ export function restoreState(data: unknown): JevState | undefined {
 		schemaVersion: 1,
 		taskId: raw["taskId"],
 		originalPrompt: raw["originalPrompt"],
-		phase: raw["phase"] as JevPhase,
+		accessMode: raw["accessMode"] as AccessMode,
+		responsePace,
 		tier: raw["tier"] as JevTier,
 		correctionsUsed: raw["correctionsUsed"],
 		...(raw["variant"] !== undefined ? { variant: raw["variant"] as string } : {}),

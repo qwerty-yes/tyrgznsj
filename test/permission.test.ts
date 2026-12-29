@@ -4,8 +4,10 @@ import { JevError } from "../src/client.ts"
 import type { DecisionLogEntry } from "../src/log.ts"
 import {
 	adjudicate,
+	evaluateAccessGate,
 	isHardDenied,
-	isSafeCommand,
+	isReadRelatedCommand,
+	isWriteRelatedCommand,
 	approvalKey,
 	sensitivePermissionInput,
 	type HumanChoice,
@@ -14,8 +16,8 @@ import {
 	type PermissionTaskContext,
 } from "../src/permission.ts"
 
-function taskContext(phase: PermissionTaskContext["phase"] = "direct"): PermissionTaskContext {
-	return { taskId: "t-1", phase, originalPrompt: "fix the failing test", approvedActions: [] }
+function taskContext(accessMode: PermissionTaskContext["accessMode"] = "default"): PermissionTaskContext {
+	return { taskId: "t-1", accessMode, originalPrompt: "fix the failing test", approvedActions: [] }
 }
 
 function deps(overrides: Partial<PermissionDeps> = {}): PermissionDeps {
@@ -50,44 +52,195 @@ function permissionResponse(choice: string, confidence: number): JevResponse {
 
 const bash = (command: string): PermissionCall => ({ toolName: "bash", input: { command } })
 
-describe("layer 0 — phase gate", () => {
-	it("allows read-only builtins during planning", async () => {
-		const verdict = await adjudicate({ toolName: "read", input: { path: "/tmp/x" } }, taskContext("planning"), deps())
-		expect(verdict.block).toBe(false)
-		expect(verdict.source).toBe("phase_gate")
+describe("permission gate — read_only", () => {
+	it("allows read-only builtins, read-like tools and neutral tools", async () => {
+		const decide = vi.fn()
+		for (const tool of [
+			"read", "grep", "glob", "find", "ls", "list", "pwd",
+			"webfetch", "websearch", "mcp_fetch",
+			"question", "questionnaire", "todo",
+		]) {
+			const verdict = await adjudicate({ toolName: tool, input: {} }, taskContext("read_only"), deps({ decide }))
+			expect(verdict.block).toBe(false)
+			expect(verdict.source).toBe("permission_gate")
+		}
+		expect(decide).not.toHaveBeenCalled()
 	})
 
-	it("allows allowlisted bash during planning", async () => {
-		const verdict = await adjudicate(bash("git status"), taskContext("planning"), deps())
-		expect(verdict.block).toBe(false)
-	})
-
-	it("blocks non-allowlisted bash during planning", async () => {
-		const verdict = await adjudicate(bash("npm install left-pad"), taskContext("planning"), deps())
-		expect(verdict.block).toBe(true)
-		expect(verdict.reason).toContain("read-only")
-	})
-
-	it("blocks write tools and custom tools during planning and plan_only", async () => {
-		for (const phase of ["planning", "plan_only"] as const) {
-			const edit = await adjudicate({ toolName: "edit", input: { path: "a" } }, taskContext(phase), deps())
-			expect(edit.block).toBe(true)
-			expect(edit.reason).toContain("plan phase is read-only")
-			const custom = await adjudicate({ toolName: "mcp_fetch", input: {} }, taskContext(phase), deps())
-			expect(custom.block).toBe(true)
+	it("allows any non-write shell command, including pipelines and probes", async () => {
+		for (const command of [
+			"git status",
+			"Get-ChildItem -Force | Select-Object Mode, Length, Name",
+			"Get-ChildItem -Force | Select-Object Mode,Length,LastWriteTime,Name | Format-Table -AutoSize",
+			"Get-Command pdftotext -ErrorAction SilentlyContinue | Format-List Name,Source",
+			"[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-ChildItem -Force -File | ForEach-Object { $_.Name }",
+			"Get-ChildItem 2>&1",
+			"python -c \"import importlib.util as u; print({m: bool(u.find_spec(m)) for m in ['pypdf','PyPDF2','pdfplumber','fitz']})\"",
+			"python -c \"import pdfplumber; print(pdfplumber.open('a.pdf').pages[0].extract_text())\"",
+			"pdftotext input.pdf -",
+			"env",
+			"grep \"npm install\" README.md",
+		]) {
+			const verdict = await adjudicate(bash(command), taskContext("read_only"), deps())
+			expect(verdict.block).toBe(false)
+			expect(verdict.source).toBe("permission_gate")
 		}
 	})
 
-	it("blocks env dumps during read-only phases", async () => {
-		for (const command of ["env", "printenv", "env | grep TOKEN"]) {
-			const verdict = await adjudicate(bash(command), taskContext("planning"), deps())
+	it("blocks write tools and write-like custom tools", async () => {
+		for (const tool of ["edit", "write", "patch", "mcp_write_file"]) {
+			const verdict = await adjudicate({ toolName: tool, input: {} }, taskContext("read_only"), deps())
 			expect(verdict.block).toBe(true)
+			expect(verdict.source).toBe("permission_gate")
 			expect(verdict.reason).toContain("read-only")
 		}
 	})
+
+	it("lets unknown non-write tools continue to the normal permission chain", () => {
+		expect(evaluateAccessGate({ toolName: "custom_tool", input: {} }, "read_only").decision).toBe("pass")
+	})
+
+	it("blocks write-related shell commands wherever they appear", async () => {
+		for (const command of [
+			"npm install left-pad",
+			"rm -f single-file.tmp",
+			"echo hi > file",
+			"mkdir out",
+			"touch a.txt",
+			"Set-Content out.txt hello",
+			"Out-File out.txt hello",
+			"New-Item -ItemType File -Path out.txt",
+			"Get-ChildItem | Remove-Item",
+			"Get-ChildItem | ForEach-Object { Remove-Item $_ }",
+			"Get-ChildItem | ForEach-Object { $_.Delete() }",
+			"[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Set-Content out.txt hi",
+			"python -c \"open('x','w').write('hi')\"",
+			"node -e \"require('fs').writeFileSync('x','hi')\"",
+			"find . -delete",
+			"sed -i 's/a/b/' file",
+			"git commit -m x",
+			"cp a b",
+		]) {
+			const verdict = await adjudicate(bash(command), taskContext("read_only"), deps())
+			expect(verdict.block).toBe(true)
+			expect(verdict.source).toBe("permission_gate")
+			expect(verdict.reason).toContain("read-only")
+		}
+	})
+
+	it("hard-deny rules win over the permission gate", async () => {
+		const decide = vi.fn()
+		const verdict = await adjudicate(bash("rm -rf /"), taskContext("read_only"), deps({ decide }))
+		expect(verdict.block).toBe(true)
+		expect(verdict.source).toBe("hard_deny")
+		expect(decide).not.toHaveBeenCalled()
+	})
 })
 
-describe("layer 1 — deterministic rules", () => {
+describe("permission gate — write_only", () => {
+	it("blocks read tools and read-related shell commands", async () => {
+		for (const tool of ["read", "grep", "glob", "find", "ls", "list", "pwd", "webfetch", "mcp_fetch"]) {
+			const verdict = await adjudicate({ toolName: tool, input: {} }, taskContext("write_only"), deps())
+			expect(verdict.block).toBe(true)
+			expect(verdict.source).toBe("permission_gate")
+			expect(verdict.reason).toContain("write-only")
+		}
+		for (const command of [
+			"ls -la",
+			"cat package.json",
+			"git status",
+			"Get-ChildItem -Force",
+			"Get-Content README.md",
+			"grep -r TODO src",
+			"cat a > b",
+			"cp a b",
+			"python -c \"print(open('a').read())\"",
+			"python -c \"import importlib.util as u; u.find_spec('pypdf')\"",
+			"Get-ChildItem | Select-Object Name",
+		]) {
+			const verdict = await adjudicate(bash(command), taskContext("write_only"), deps())
+			expect(verdict.block).toBe(true)
+			expect(verdict.source).toBe("permission_gate")
+			expect(verdict.reason).toContain("write-only")
+		}
+	})
+
+	it("lets unknown non-read tools continue to the normal permission chain", () => {
+		expect(evaluateAccessGate({ toolName: "custom_tool", input: {} }, "write_only").decision).toBe("pass")
+	})
+
+	it("lets write tools pass the gate and continue to JEV adjudication", async () => {
+		const decide = vi.fn(async (_request: unknown) => permissionResponse("allow", 0.95))
+		const verdict = await adjudicate(
+			{ toolName: "write", input: { filePath: "out.txt", content: "hello" } },
+			taskContext("write_only"),
+			deps({ decide }),
+		)
+		expect(verdict.block).toBe(false)
+		expect(verdict.source).toBe("jev_allow")
+		expect(decide).toHaveBeenCalledTimes(1)
+	})
+
+	it("lets non-read shell commands pass the gate and continue to JEV adjudication", async () => {
+		for (const command of [
+			"mkdir out",
+			"touch out.txt",
+			"tee out.txt",
+			"truncate -s 0 out.txt",
+			"echo hi",
+			"echo hi > out.txt",
+			"printf hi > out.txt",
+			"Set-Content out.txt hi",
+			"Out-File out.txt hi",
+			"New-Item -ItemType File -Path out.txt",
+			"mkdir x && echo hi > x/a",
+			"python -c \"open('out.txt','w').write('hi')\"",
+		]) {
+			const decide = vi.fn(async (_request: unknown) => permissionResponse("allow", 0.95))
+			const verdict = await adjudicate(bash(command), taskContext("write_only"), deps({ decide }))
+			expect(verdict.block).toBe(false)
+			expect(verdict.source).toBe("jev_allow")
+			expect(decide).toHaveBeenCalledTimes(1)
+		}
+	})
+
+	it("allows neutral interaction tools without JEV", async () => {
+		const decide = vi.fn()
+		for (const tool of ["question", "questionnaire", "todo", "todowrite"]) {
+			const verdict = await adjudicate({ toolName: tool, input: {} }, taskContext("write_only"), deps({ decide }))
+			expect(verdict.block).toBe(false)
+			expect(verdict.source).toBe("permission_gate")
+		}
+		expect(decide).not.toHaveBeenCalled()
+	})
+
+	it("hard-deny rules win over the write-only gate", async () => {
+		const verdict = await adjudicate(bash("sudo mkdir out"), taskContext("write_only"), deps())
+		expect(verdict.block).toBe(true)
+		expect(verdict.source).toBe("hard_deny")
+	})
+})
+
+describe("evaluateAccessGate", () => {
+	it("passes every call through in default mode", () => {
+		expect(evaluateAccessGate({ toolName: "read", input: {} }, "default")).toEqual({ decision: "pass" })
+	})
+
+	it("classifies read_only and write_only calls", () => {
+		expect(evaluateAccessGate({ toolName: "read", input: {} }, "read_only")).toEqual({ decision: "allow" })
+		expect(evaluateAccessGate({ toolName: "webfetch", input: {} }, "read_only")).toEqual({ decision: "allow" })
+		expect(evaluateAccessGate({ toolName: "mcp_fetch", input: {} }, "read_only")).toEqual({ decision: "allow" })
+		expect(evaluateAccessGate({ toolName: "edit", input: {} }, "read_only").decision).toBe("block")
+		expect(evaluateAccessGate({ toolName: "mcp_write_file", input: {} }, "read_only").decision).toBe("block")
+		expect(evaluateAccessGate({ toolName: "custom_tool", input: {} }, "read_only").decision).toBe("pass")
+		expect(evaluateAccessGate({ toolName: "write", input: {} }, "write_only").decision).toBe("pass")
+		expect(evaluateAccessGate({ toolName: "read", input: {} }, "write_only").decision).toBe("block")
+		expect(evaluateAccessGate({ toolName: "webfetch", input: {} }, "write_only").decision).toBe("block")
+		expect(evaluateAccessGate({ toolName: "custom_tool", input: {} }, "write_only").decision).toBe("pass")
+	})
+})
+
+describe("layer 2 — deterministic rules", () => {
 	it("hard-denies dangerous bash without JEV", async () => {
 		const decide = vi.fn()
 		const d = deps({ decide })
@@ -137,7 +290,7 @@ describe("layer 1 — deterministic rules", () => {
 	})
 })
 
-describe("layer 2 — JEV adjudication", () => {
+describe("layer 3 — JEV adjudication", () => {
 	it("allows when JEV says allow with sufficient confidence", async () => {
 		const d = deps({ decide: vi.fn(async () => permissionResponse("allow", 0.95)) })
 		const verdict = await adjudicate(bash("cargo build"), taskContext(), d)
@@ -253,16 +406,120 @@ describe("layer 2 — JEV adjudication", () => {
 	})
 })
 
-describe("isSafeCommand", () => {
-	it("allows common read-only commands", () => {
-		for (const command of ["ls -la", "cat package.json", "grep -r TODO src", "git diff", "git log --oneline", "rg pattern", "find . -name '*.ts'"]) {
-			expect(isSafeCommand(command)).toBe(true)
+describe("shell direction classification", () => {
+	it("detects write-related commands", () => {
+		for (const command of [
+			"echo hi > file",
+			"mkdir out",
+			"touch a.txt",
+			"rm -f single-file.tmp",
+			"cp a b",
+			"mv a b",
+			"npm install x",
+			"git commit -m x",
+			"find . -delete",
+			"sed -i 's/a/b/' file",
+			"Get-ChildItem | Remove-Item",
+			"Get-ChildItem | ForEach-Object { Remove-Item $_ }",
+			"Get-ChildItem | ForEach-Object { $_.Delete() }",
+			"Get-ChildItem | Out-File x",
+			"Set-Content out.txt hi",
+			"Out-File out.txt hi",
+			"New-Item -ItemType File -Path out.txt",
+			"[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Set-Content out.txt hi",
+			"[System.IO.File]::WriteAllText('x', 'hi')",
+			"mkdir x && echo hi > x/a",
+			"python -c \"open('x','w').write('hi')\"",
+			"node -e \"require('fs').writeFileSync('x','hi')\"",
+			"echo $(touch x)",
+			"apt install x",
+			"brew install x",
+			"git config user.name X",
+			"git stash",
+		]) {
+			expect(isWriteRelatedCommand(command)).toBe(true)
 		}
 	})
 
-	it("blocks writes, installs, redirects and env dumps", () => {
-		for (const command of ["echo hi > file", "npm install x", "rm file", "mv a b", "git commit -m x", "sudo ls", "env", "printenv"]) {
-			expect(isSafeCommand(command)).toBe(false)
+	it("does not treat read commands or write-looking arguments as writes", () => {
+		for (const command of [
+			"ls -la",
+			"cat package.json",
+			"grep -r TODO src",
+			"grep \"npm install\" README.md",
+			"git status",
+			"git diff",
+			"git log --oneline",
+			"rg pattern",
+			"find . -name '*.ts'",
+			"Get-ChildItem -Force | Select-Object Mode, Length, Name",
+			"Get-ChildItem -Force -File | ForEach-Object { $_.Name }",
+			"Get-Content README.md | Select-String JEV",
+			"Get-ChildItem src | Measure-Object",
+			"[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-ChildItem -Force -File | ForEach-Object { $_.Name }",
+			"Get-ChildItem 2>&1",
+			"env",
+			"printenv",
+			"echo hi",
+			"echo \"rm -rf\"",
+			"pdftotext input.pdf -",
+			"python -c \"import importlib.util as u; print({m: bool(u.find_spec(m)) for m in ['pypdf','PyPDF2','pdfplumber','fitz']})\"",
+			"python -c \"import pdfplumber; print(pdfplumber.open('a.pdf').pages[0].extract_text())\"",
+			"python -c \"import os; print(os.listdir('.'))\"",
+			"uniq input.txt",
+			"git config --get user.name",
+			"git stash list",
+			"apt list --installed",
+			"tsc --noEmit",
+		]) {
+			expect(isWriteRelatedCommand(command)).toBe(false)
+		}
+	})
+
+	it("detects read-related commands and mixed read+write commands", () => {
+		for (const command of [
+			"ls -la",
+			"cat package.json",
+			"grep -r TODO src",
+			"git status",
+			"git diff",
+			"Get-ChildItem -Force",
+			"Get-Content README.md | Select-String JEV",
+			"python -c \"print(open('a').read())\"",
+			"python -c \"import importlib.util as u; u.find_spec('pypdf')\"",
+			"python -c \"import os; print(os.listdir('.'))\"",
+			"apt list --installed",
+			"Get-ChildItem | Remove-Item",
+			"cat a > b",
+			"cp a b",
+			"echo $(cat a) > b",
+			"sed -i 's/a/b/' file",
+		]) {
+			expect(isReadRelatedCommand(command)).toBe(true)
+		}
+	})
+
+	it("does not treat pure writes or output-only commands as reads", () => {
+		for (const command of [
+			"mkdir out",
+			"touch out.txt",
+			"tee out.txt",
+			"truncate -s 0 out.txt",
+			"rm -f file",
+			"echo hi",
+			"echo hi > out.txt",
+			"printf hi > out.txt",
+			"Set-Content out.txt hi",
+			"Out-File out.txt hi",
+			"New-Item -ItemType File -Path out.txt",
+			"mkdir x && echo hi > x/a",
+			"python -c \"open('a','w').write('hi')\"",
+			"node -e \"require('fs').writeFileSync('a','hi')\"",
+			"git commit -m x",
+			"git stash",
+			"apt install x",
+		]) {
+			expect(isReadRelatedCommand(command)).toBe(false)
 		}
 	})
 })

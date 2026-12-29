@@ -2,10 +2,10 @@
  * Decision ④ — outcome judgment on `session.idle` (docs/design.md §5).
  *
  * finish settles naturally; retry/replan inject a bounded correction and
- * continue the run. Planning validation shares the task-wide correction
- * budget with execution.
+ * continue the run.
  */
 
+import type { AccessMode } from "./questions.ts"
 import type { JevClient, JevDecideRequest, JevResponse } from "./client.ts"
 import { JevError } from "./client.ts"
 import type { JevConfig } from "./config.ts"
@@ -30,7 +30,7 @@ export interface OutcomeJudged {
 export interface OutcomeTaskContext {
 	taskId: string
 	originalPrompt: string
-	phase: "direct" | "planning" | "executing" | "plan_only"
+	accessMode: AccessMode
 	correctionsUsed: number
 	contextMessages: readonly EvidenceContextMessage[]
 	/** Text of the assistant's final response for this run. */
@@ -101,7 +101,6 @@ export async function judgeOutcome(task: OutcomeTaskContext, deps: OutcomeDeps):
 		deps.onLog({
 			decisionKind: "outcome",
 			taskId: task.taskId,
-			correctionPhase: task.phase === "planning" ? "planning" : "executing",
 			questions: ["action", "issue", "quality"],
 			effective,
 			...extra,
@@ -119,7 +118,7 @@ export async function judgeOutcome(task: OutcomeTaskContext, deps: OutcomeDeps):
 
 	const evidence = buildOutcomeEvidence({
 		originalPrompt: task.originalPrompt,
-		phase: task.phase,
+		accessMode: task.accessMode,
 		contextMessages: task.contextMessages,
 		...(task.assistantResponse !== undefined ? { assistantResponse: task.assistantResponse } : {}),
 		gitDiffStat,
@@ -185,13 +184,12 @@ export async function judgeOutcome(task: OutcomeTaskContext, deps: OutcomeDeps):
 		confidence: actionAnswer.confidence,
 	}
 
-	// Design §5: only an explicit AND high-confidence finish may transition
-	// from planning to executing — a low-confidence finish must settle too.
+	// A low-confidence answer always settles without a correction.
 	const belowThreshold = judged.confidence < deps.config.outcomeConfidence
 	if (judged.action === "finish" || belowThreshold) {
 		const lowConfidence = judged.action !== "finish" || belowThreshold
 		const why = lowConfidence
-			? `confidence ${judged.confidence.toFixed(2)} < ${deps.config.outcomeConfidence}; ${task.phase === "planning" ? "rejecting plan transition" : "settling without correction"}`
+			? `confidence ${judged.confidence.toFixed(2)} < ${deps.config.outcomeConfidence}; settling without correction`
 			: "finish"
 		log(`settle (${why})`, { answers: answersSummary, latencyMs: response.latencyMs, usage: response.usage })
 		return { kind: "settle", reason: lowConfidence ? "low_confidence" : "finish" }

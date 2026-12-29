@@ -60,14 +60,26 @@ function userMessage(prompt: string, sessionID = "s1"): { message: any; parts: a
 	return { message, parts: [part] }
 }
 
-function routeAnswers(plan: string, tier: string, confidence = 0.95): unknown {
+function routeAnswers(
+	access: string,
+	tier: string,
+	confidence = 0.95,
+	pace = "normal",
+	paceConfidence = 0.95,
+): unknown {
 	return {
 		answers: {
-			plan_strategy: {
+			access_mode: {
 				type: "choice",
-				choice: plan,
+				choice: access,
 				confidence,
-				probabilities: { direct: 0, plan_only: 0, plan_then_execute: 0, [plan]: 1 },
+				probabilities: { default: 0, read_only: 0, write_only: 0, [access]: 1 },
+			},
+			response_pace: {
+				type: "choice",
+				choice: pace,
+				confidence: paceConfidence,
+				probabilities: { normal: 0, urgent: 0, unhurried: 0, [pace]: 1 },
 			},
 			tier: {
 				type: "choice",
@@ -172,7 +184,7 @@ describe("OpenCode V1 plugin wiring", () => {
 		expect(occupied.command.jev.template).toBe("custom")
 	})
 
-	it("creates a direct task when remote decisions are unavailable", async () => {
+	it("creates a default-access task when remote decisions are unavailable", async () => {
 		const { hooks, client } = await setup()
 		const { message, parts } = userMessage("fix the bug")
 		await hooks["chat.message"]({ sessionID: "s1" }, { message, parts })
@@ -184,13 +196,14 @@ describe("OpenCode V1 plugin wiring", () => {
 		// hook must mutate it in place — reassigning output.parts would be lost.
 		const sent: any[] = []
 		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "" }, { parts: sent })
-		expect(sent[0].text).toContain("phase direct")
+		expect(sent[0].text).toContain("access default")
+		expect(sent[0].text).toContain("pace normal")
 		expect(sent[0].text).toContain("tier normal")
 	})
 
-	it("routes to the strong tier, raises reasoning effort, and enters the read-only plan phase", async () => {
+	it("routes to read_only and strong tier, raises reasoning effort, and injects the read-only instruction", async () => {
 		enableJev()
-		stubFetch([routeAnswers("plan_then_execute", "strong")])
+		stubFetch([routeAnswers("read_only", "strong")])
 		const { hooks } = await setup({
 			providerList: {
 				all: [
@@ -203,28 +216,36 @@ describe("OpenCode V1 plugin wiring", () => {
 				],
 				connected: ["mock"],
 			},
-			toolIds: ["read", "grep", "edit", "write", "bash", "custom_tool"],
 		})
 
-		const { message, parts } = userMessage("refactor the auth module")
+		const { message, parts } = userMessage("review the auth module")
 		await hooks["chat.message"]({ sessionID: "s1" }, { message, parts })
 
 		expect(message.model).toEqual({ providerID: "mock", modelID: "normal" })
 		expect((message as { variant?: string }).variant).toBe("max")
-		expect(message.system).toContain("READ-ONLY")
-		expect(message.tools).toEqual({
-			read: true,
-			grep: true,
-			edit: false,
-			write: false,
-			bash: true,
-			custom_tool: false,
-		})
+		expect(message.system).toContain("[JEV ACCESS MODE - READ-ONLY]")
+		expect(message.system).toContain("as text only")
+	})
+
+	it("routes an urgent response pace, injects its instruction and exposes it in status", async () => {
+		enableJev()
+		stubFetch([routeAnswers("default", "normal", 0.95, "urgent", 0.93)])
+		const { hooks } = await setup()
+
+		const { message, parts } = userMessage("急用，请立刻用一句话告诉我水的沸点是多少")
+		await hooks["chat.message"]({ sessionID: "s1" }, { message, parts })
+
+		expect(message.system).toContain("[JEV RESPONSE PACE - URGENT]")
+		expect(message.system).not.toContain("[JEV ACCESS MODE")
+
+		const status = { parts: [] as any[] }
+		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "" }, status)
+		expect(status.parts[0].text).toContain("pace urgent")
 	})
 
 	it("merges the routed variant options into chat.params for the actual model request", async () => {
 		enableJev()
-		stubFetch([routeAnswers("direct", "strong")])
+		stubFetch([routeAnswers("default", "strong")])
 		const { hooks } = await setup({
 			providerList: {
 				all: [
@@ -265,7 +286,7 @@ describe("OpenCode V1 plugin wiring", () => {
 
 	it("falls back to reasoningEffort when the catalogue omits variants and ignores untracked sessions", async () => {
 		enableJev()
-		stubFetch([routeAnswers("direct", "normal")])
+		stubFetch([routeAnswers("default", "normal")])
 		const { hooks } = await setup()
 		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("do it"))
 		const out = { options: {} as Record<string, unknown> }
@@ -277,27 +298,27 @@ describe("OpenCode V1 plugin wiring", () => {
 		expect(untouched.options).toEqual({ temperature: 0.2 })
 	})
 
-	it("hard-blocks mutating tools and unsafe shell in the plan phase", async () => {
+	it("blocks mutating tools and unsafe shell under read_only access", async () => {
 		enableJev()
-		stubFetch([routeAnswers("plan_then_execute", "normal")])
+		stubFetch([routeAnswers("read_only", "normal")])
 		const { hooks } = await setup({
 			providerList: { all: [{ id: "mock", models: { normal: { id: "normal" } } }], connected: ["mock"] },
 		})
-		const { message, parts } = userMessage("plan the refactor")
+		const { message, parts } = userMessage("review the module")
 		await hooks["chat.message"]({ sessionID: "s1" }, { message, parts })
 
 		const before = hooks["tool.execute.before"]
 		await expect(before({ sessionID: "s1", tool: "edit", callID: "c1" }, { args: { filePath: "a.ts" } })).rejects.toThrow(
-			/starting with "Plan:"/,
+			/read-only/,
 		)
 		await expect(
 			before({ sessionID: "s1", tool: "bash", callID: "c2" }, { args: { command: "git status" } }),
 		).resolves.toBeUndefined()
 		await expect(
 			before({ sessionID: "s1", tool: "bash", callID: "c3" }, { args: { command: "rm -rf src" } }),
-		).rejects.toThrow("read-only")
+		).rejects.toThrow("hard-deny")
 
-		// Phase-gate blocks are logged as permission decisions and show up in stats.
+		// Permission-gate and hard-deny blocks are logged as permission decisions and show up in stats.
 		const stats = { parts: [] as any[] }
 		await vi.waitFor(async () => {
 			await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "stats" }, stats)
@@ -306,9 +327,133 @@ describe("OpenCode V1 plugin wiring", () => {
 		expect(stats.parts[0].text).toContain("block 2")
 	})
 
+	it("enforces write_only: blocks reads and shell reads, lets writes continue to adjudication", async () => {
+		enableJev()
+		stubFetch([
+			routeAnswers("write_only", "normal"),
+			{
+				answers: {
+					action: {
+						type: "choice",
+						choice: "allow",
+						confidence: 0.99,
+						probabilities: { allow: 1, ask: 0, deny: 0 },
+					},
+				},
+			},
+		])
+		const { hooks } = await setup({
+			providerList: { all: [{ id: "mock", models: { normal: { id: "normal" } } }], connected: ["mock"] },
+		})
+		const chat = userMessage("create out.txt from scratch without reading any files")
+		await hooks["chat.message"]({ sessionID: "s1" }, chat)
+		expect(chat.message.system).toContain("[JEV ACCESS MODE - WRITE-ONLY]")
+		expect(chat.message.system).toContain("do not read existing files")
+
+		const before = hooks["tool.execute.before"]
+		await expect(
+			before({ sessionID: "s1", tool: "read", callID: "c1" }, { args: { filePath: "a.ts" } }),
+		).rejects.toThrow(/write-only/)
+		await expect(
+			before({ sessionID: "s1", tool: "bash", callID: "c2" }, { args: { command: "ls -la" } }),
+		).rejects.toThrow(/write-only/)
+		await expect(
+			before({ sessionID: "s1", tool: "write", callID: "c3" }, { args: { filePath: "out.txt", content: "hi" } }),
+		).resolves.toBeUndefined()
+	})
+
+	it("strips demo notices from the model context while keeping normal user messages", async () => {
+		const { hooks } = await setup()
+		const demoNotice = {
+			info: { role: "user", time: { created: 1 } },
+			parts: [{ type: "text", text: "[jev demo] 演示模式 · 本次任务触发的决策点：\n- 权限门 → default（置信 0.97）" }],
+		}
+		const normalUser = {
+			info: { role: "user", time: { created: 2 } },
+			parts: [{ type: "text", text: "你好" }],
+		}
+		const normalAssistant = {
+			info: { role: "assistant", time: { created: 3 } },
+			parts: [{ type: "text", text: "你好！有什么需要帮忙的吗？" }],
+		}
+		const output = { messages: [demoNotice, normalUser, normalAssistant] }
+
+		await hooks["experimental.chat.messages.transform"]({}, output as any)
+
+		expect(output.messages).toEqual([normalUser, normalAssistant])
+	})
+
+	it("clears task instructions from earlier user messages so access and pace modes do not leak into new tasks", async () => {
+		const { hooks } = await setup()
+		const oldReadOnly = {
+			info: { role: "user", system: "[JEV ACCESS MODE - READ-ONLY]\nThis task is read-only." },
+			parts: [{ type: "text", text: "查看文件" }],
+		}
+		const oldReply = {
+			info: { role: "assistant" },
+			parts: [{ type: "text", text: "已查看" }],
+		}
+		const oldUrgent = {
+			info: { role: "user", system: "[JEV RESPONSE PACE - URGENT]\nBe concise." },
+			parts: [{ type: "text", text: "快一点" }],
+		}
+		const currentCreate = {
+			info: { role: "user", system: "[JEV ACCESS MODE - WRITE-ONLY]\nThis task is write-only." },
+			parts: [{ type: "text", text: "新建文件" }],
+		}
+
+		const firstOutput = { messages: [oldReadOnly, oldReply, oldUrgent, currentCreate] as any[] }
+		await hooks["experimental.chat.messages.transform"]({}, firstOutput as any)
+		expect(firstOutput.messages[0].info.system).toBeUndefined()
+		expect(firstOutput.messages[2].info.system).toBeUndefined()
+		expect(firstOutput.messages[3].info.system).toContain("WRITE-ONLY")
+
+		// On a correction continuation the last user message is the injected
+		// correction (no system field), so every stored instruction is cleared.
+		const correction = {
+			info: { role: "user" },
+			parts: [{ type: "text", text: "[jev correction 1/2; task t1] policy selected retry" }],
+		}
+		const secondOutput = { messages: [oldReadOnly, oldReply, oldUrgent, oldReadOnly, correction] as any[] }
+		await hooks["experimental.chat.messages.transform"]({}, secondOutput as any)
+		expect(secondOutput.messages[0].info.system).toBeUndefined()
+		expect(secondOutput.messages[2].info.system).toBeUndefined()
+		expect(secondOutput.messages[3].info.system).toBeUndefined()
+	})
+
+	it("applies the permission gate only to the first reply and clears it after the task goes idle", async () => {
+		enableJev()
+		stubFetch([routeAnswers("write_only", "normal"), outcomeAnswers("retry", "incomplete", 2)])
+		const messages = [
+			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "create out.txt from scratch" }] },
+			{ info: { role: "assistant", time: { created: 2 } }, parts: [{ type: "text", text: "partial output" }] },
+		]
+		const { hooks, client } = await setup({ messages })
+
+		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("create out.txt from scratch"))
+		const before = hooks["tool.execute.before"]
+		await expect(
+			before({ sessionID: "s1", tool: "read", callID: "c1" }, { args: { filePath: "a.ts" } }),
+		).rejects.toThrow(/write-only/)
+		const denied = { status: "ask" as string }
+		await hooks["permission.ask"]({ sessionID: "s1", type: "read", metadata: {} }, denied)
+		expect(denied.status).toBe("deny")
+
+		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
+		expect(client.promptCalls.length).toBeGreaterThan(0)
+
+		// The correction continuation is the next reply: the one-reply gate must no longer block it.
+		await expect(
+			before({ sessionID: "s1", tool: "read", callID: "c2" }, { args: { filePath: "a.ts" } }),
+		).resolves.toBeUndefined()
+		const allowed = { status: "ask" as string }
+		await hooks["permission.ask"]({ sessionID: "s1", type: "read", metadata: {} }, allowed)
+		expect(allowed.status).toBe("ask")
+	})
+
 	it("denies non-read tools through the defensive permission.ask hook", async () => {
 		enableJev()
-		stubFetch([routeAnswers("plan_only", "normal")])
+		stubFetch([routeAnswers("read_only", "normal")])
 		const { hooks } = await setup({
 			providerList: { all: [{ id: "mock", models: { normal: { id: "normal" } } }], connected: ["mock"] },
 		})
@@ -325,10 +470,10 @@ describe("OpenCode V1 plugin wiring", () => {
 
 		await expect(
 			hooks["tool.execute.before"]({ sessionID: "s1", tool: "write", callID: "c1" }, { args: {} }),
-		).rejects.toThrow("plan-only phase")
+		).rejects.toThrow("read-only")
 	})
 
-	it("hard-denies destructive shell commands outside the plan phase", async () => {
+	it("hard-denies destructive shell commands in default access", async () => {
 		const { hooks } = await setup()
 		const { message, parts } = userMessage("clean up the repo")
 		await hooks["chat.message"]({ sessionID: "s1" }, { message, parts })
@@ -350,7 +495,7 @@ describe("OpenCode V1 plugin wiring", () => {
 	it("injects a correction on retry, then settles when the run finishes", async () => {
 		enableJev()
 		stubFetch([
-			routeAnswers("direct", "normal", 0.5),
+			routeAnswers("default", "normal", 0.5),
 			outcomeAnswers("retry", "incomplete", 2),
 			outcomeAnswers("finish", "none", 4),
 		])
@@ -375,7 +520,7 @@ describe("OpenCode V1 plugin wiring", () => {
 	it("escalates reasoning effort when outcome judgment asks for a correction", async () => {
 		enableJev()
 		stubFetch([
-			routeAnswers("direct", "normal"),
+			routeAnswers("default", "normal"),
 			outcomeAnswers("retry", "incomplete", 2),
 			outcomeAnswers("finish", "none", 4),
 		])
@@ -417,7 +562,7 @@ describe("OpenCode V1 plugin wiring", () => {
 		enableJev()
 		process.env["OPENCODE_JEV_CORRECTION_MAX_TIER"] = "normal"
 		stubFetch([
-			routeAnswers("direct", "normal"),
+			routeAnswers("default", "normal"),
 			outcomeAnswers("retry", "incomplete", 2),
 			outcomeAnswers("finish", "none", 4),
 		])
@@ -449,7 +594,7 @@ describe("OpenCode V1 plugin wiring", () => {
 		process.env["OPENCODE_JEV_CORRECTION_MAX_TIER"] = "strong"
 		process.env["OPENCODE_JEV_CORRECTION_ESCALATION"] = "false"
 		stubFetch([
-			routeAnswers("direct", "normal"),
+			routeAnswers("default", "normal"),
 			outcomeAnswers("retry", "incomplete", 2),
 			outcomeAnswers("finish", "none", 4),
 		])
@@ -472,163 +617,9 @@ describe("OpenCode V1 plugin wiring", () => {
 		expect(disabled.client.promptCalls[0]?.body.parts[0].text).not.toContain("tier was escalated")
 	})
 
-	it("notifies and does not execute when the plan is not accepted", async () => {
+	it("settles read_only runs without injecting planning nudges", async () => {
 		enableJev()
-		stubFetch([routeAnswers("plan_then_execute", "normal"), outcomeAnswers("finish", "none", 3, 0.4)])
-		const messages = [
-			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "build it" }] },
-			{ info: { role: "assistant", time: { created: 2 } }, parts: [{ type: "text", text: "Plan: 1. do it" }] },
-		]
-		const { hooks, client } = await setup({ messages })
-
-		const chat = userMessage("build it")
-		await hooks["chat.message"]({ sessionID: "s1" }, chat)
-		expect(chat.message.system).toContain("READ-ONLY")
-
-		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
-		expect(client.promptCalls).toHaveLength(1)
-		const call = client.promptCalls[0]!
-		expect(call.body.noReply).toBe(true)
-		expect(call.body.parts[0].text).toContain("[jev] Plan was not accepted")
-		expect(call.body.parts[0].text).toContain("execution did not start")
-	})
-
-	it("nudges a planning run without a plan back onto the plan instruction", async () => {
-		enableJev()
-		stubFetch([
-			routeAnswers("plan_then_execute", "normal"),
-			outcomeAnswers("finish", "none", 4),
-			outcomeAnswers("finish", "none", 4),
-		])
-		const messages: Array<{ info: any; parts: any[] }> = [
-			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "build it" }] },
-			{
-				info: { role: "assistant", time: { created: 2 } },
-				parts: [{ type: "text", text: "无法完成：只读规划阶段不能写文件" }],
-			},
-		]
-		const { hooks, client } = await setup({ messages })
-		let clock = 10
-		// Simulate the host running a model turn for each injected prompt.
-		client.session.prompt = vi.fn(async (call: { path: { id: string }; body: any }) => {
-			client.promptCalls.push(call)
-			if (call.body.noReply === true) return ok({})
-			const text: string = call.body.parts[0].text
-			clock += 1
-			messages.push({ info: { role: "user", time: { created: clock } }, parts: [{ type: "text", text }] })
-			if (text.includes("planning-phase guard")) {
-				clock += 1
-				messages.push({
-					info: { role: "assistant", time: { created: clock } },
-					parts: [{ type: "text", text: "Plan:\n1. create hello.py\n2. run it" }],
-				})
-			} else if (text.includes("[JEV EXECUTION PHASE]")) {
-				clock += 1
-				messages.push({
-					info: { role: "assistant", time: { created: clock } },
-					parts: [{ type: "text", text: "done" }],
-				})
-			}
-			return ok({})
-		})
-
-		const chat = userMessage("build it")
-		await hooks["chat.message"]({ sessionID: "s1" }, chat)
-		expect(chat.message.system).toContain("READ-ONLY")
-
-		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
-
-		expect(client.promptCalls).toHaveLength(2)
-		expect(client.promptCalls[0]?.body.parts[0].text).toContain("[jev correction 1/2")
-		expect(client.promptCalls[0]?.body.parts[0].text).toContain("planning-phase guard")
-		expect(client.promptCalls[1]?.body.parts[0].text).toContain("[JEV EXECUTION PHASE]")
-		expect(client.promptCalls[1]?.body.noReply).not.toBe(true)
-
-		// Self-healing corrections and the execution run are visible in the decision log and stats.
-		const stats = { parts: [] as any[] }
-		await vi.waitFor(async () => {
-			await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "stats" }, stats)
-			expect(stats.parts[0]?.text).toContain("JEV stats: 4 decisions")
-		})
-		expect(stats.parts[0].text).toContain("outcomes: finish 2, low-confidence 0, corrections 1")
-		expect(stats.parts[0].text).toContain("by phase: planning 2, executing 1")
-	})
-
-	it("stops with a notice when the plan-missing nudges exhaust the budget", async () => {
-		enableJev()
-		process.env["OPENCODE_JEV_MAX_CORRECTIONS"] = "2"
-		stubFetch([routeAnswers("plan_then_execute", "normal")])
-		const messages: Array<{ info: any; parts: any[] }> = [
-			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "build it" }] },
-			{ info: { role: "assistant", time: { created: 2 } }, parts: [{ type: "text", text: "无法完成：只读阶段" }] },
-		]
-		const { hooks, client } = await setup({ messages })
-		let clock = 10
-		client.session.prompt = vi.fn(async (call: { path: { id: string }; body: any }) => {
-			client.promptCalls.push(call)
-			if (call.body.noReply === true) return ok({})
-			clock += 1
-			messages.push({
-				info: { role: "user", time: { created: clock } },
-				parts: [{ type: "text", text: call.body.parts[0].text }],
-			})
-			clock += 1
-			messages.push({
-				info: { role: "assistant", time: { created: clock } },
-				parts: [{ type: "text", text: "还是无法完成" }],
-			})
-			return ok({})
-		})
-
-		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("build it"))
-		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
-
-		expect(client.promptCalls).toHaveLength(3)
-		expect(client.promptCalls[0]?.body.parts[0].text).toContain("[jev correction 1/2")
-		expect(client.promptCalls[1]?.body.parts[0].text).toContain("[jev correction 2/2")
-		expect(client.promptCalls[2]?.body.noReply).toBe(true)
-		expect(client.promptCalls[2]?.body.parts[0].text).toContain("corrections budget is exhausted")
-		expect(client.promptCalls[2]?.body.parts[0].text).toContain("execution did not start")
-
-		// Task state is cleared once the budget is gone.
-		const status = { parts: [] as any[] }
-		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "" }, status)
-		expect(status.parts[0].text).toContain("idle")
-
-		// Both nudges and the final budget settlement are recorded in the decision log.
-		const stats = { parts: [] as any[] }
-		await vi.waitFor(async () => {
-			await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "stats" }, stats)
-			expect(stats.parts[0]?.text).toContain("JEV stats: 4 decisions")
-		})
-		expect(stats.parts[0].text).toContain("corrections 2")
-		expect(stats.parts[0].text).toContain("budget-exhausted 1")
-		expect(stats.parts[0].text).toContain("by phase: planning 3, executing 0")
-	})
-
-	it("goes straight to execution when a plan is delivered", async () => {
-		enableJev()
-		stubFetch([routeAnswers("plan_then_execute", "normal"), outcomeAnswers("finish", "none", 4)])
-		const messages = [
-			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "build it" }] },
-			{ info: { role: "assistant", time: { created: 2 } }, parts: [{ type: "text", text: "Plan:\n1. create file" }] },
-		]
-		const { hooks, client } = await setup({ messages })
-
-		await hooks["chat.message"]({ sessionID: "s1" }, userMessage("build it"))
-		await hooks["event"]({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
-
-		expect(client.promptCalls).toHaveLength(1)
-		const exec = client.promptCalls[0]!
-		expect(exec.body.noReply).not.toBe(true)
-		expect(exec.body.parts[0].text).toContain("[JEV EXECUTION PHASE]")
-		expect(exec.body.parts[0].text).toContain("plan has been accepted")
-		expect((exec.body as { variant?: string }).variant).toBe("high")
-	})
-
-	it("does not nudge plan_only runs without plan evidence", async () => {
-		enableJev()
-		stubFetch([routeAnswers("plan_only", "normal"), outcomeAnswers("finish", "none", 4)])
+		stubFetch([routeAnswers("read_only", "normal"), outcomeAnswers("finish", "none", 4)])
 		const messages = [
 			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "review the module" }] },
 			{
@@ -646,7 +637,7 @@ describe("OpenCode V1 plugin wiring", () => {
 
 	it("summarizes the session decision log with /jev stats", async () => {
 		enableJev()
-		stubFetch([routeAnswers("direct", "normal", 0.5), outcomeAnswers("finish", "none", 4)])
+		stubFetch([routeAnswers("default", "normal", 0.5), outcomeAnswers("finish", "none", 4)])
 		const messages = [
 			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "fix the bug" }] },
 			{ info: { role: "assistant", time: { created: 2 } }, parts: [{ type: "text", text: "done" }] },
@@ -662,7 +653,8 @@ describe("OpenCode V1 plugin wiring", () => {
 			await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "stats" }, stats)
 			expect(stats.parts[0]?.text).toContain("JEV stats: 2 decisions")
 		})
-		expect(stats.parts[0].text).toContain("routes: direct 1")
+		expect(stats.parts[0].text).toContain("routes: default 1")
+		expect(stats.parts[0].text).toContain("response pace: normal 1")
 		expect(stats.parts[0].text).toContain("outcomes: finish 1")
 		expect(stats.parts[0].text).toContain("JEV calls 2")
 		expect(stats.parts[0].text).toContain("no active task")
@@ -670,7 +662,7 @@ describe("OpenCode V1 plugin wiring", () => {
 
 	it("shows zero stats for an unused session and footers for active/off state", async () => {
 		enableJev()
-		stubFetch([routeAnswers("direct", "normal")])
+		stubFetch([routeAnswers("default", "normal")])
 		const { hooks } = await setup()
 
 		const empty = { parts: [] as any[] }
@@ -685,6 +677,8 @@ describe("OpenCode V1 plugin wiring", () => {
 			expect(active.parts[0]?.text).toContain("1 decisions")
 		})
 		expect(active.parts[0].text).toContain("task t")
+		expect(active.parts[0].text).toContain("access default")
+		expect(active.parts[0].text).toContain("pace normal")
 		expect(active.parts[0].text).toContain("corrections 0/2")
 
 		await hooks["command.execute.before"]({ command: "jev", sessionID: "s1", arguments: "off" }, { parts: [] })
@@ -718,7 +712,7 @@ describe("OpenCode V1 plugin wiring", () => {
 
 	it("appends a demo summary of triggered decision points when demo mode is on", async () => {
 		enableJev()
-		stubFetch([routeAnswers("direct", "normal"), outcomeAnswers("finish", "none", 4)])
+		stubFetch([routeAnswers("default", "normal"), outcomeAnswers("finish", "none", 4)])
 		const messages = [
 			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "fix the bug" }] },
 			{ info: { role: "assistant", time: { created: 2 } }, parts: [{ type: "text", text: "done" }] },
@@ -748,14 +742,15 @@ describe("OpenCode V1 plugin wiring", () => {
 		expect(demoNotice.noReply).toBe(true)
 		const demoText = demoNotice.parts[0].text as string
 		expect(demoText).toContain("[jev demo] 演示模式")
-		expect(demoText).toContain("规划策略 → direct（置信 0.95）：直接执行")
+		expect(demoText).toContain("权限门 → default（置信 0.95）：可读可写（默认）")
+		expect(demoText).toContain("偏好门 → normal（置信 0.95）：正常节奏")
 		expect(demoText).toContain("模型档位 → normal（置信 0.95）：切换为思考强度 high")
 		expect(demoText).toContain("结果校验 → settle (finish)（action 置信 0.95）：任务完成")
 	})
 
 	it("does not emit a demo summary when demo mode is off, and toggles with /jev demo", async () => {
 		enableJev()
-		stubFetch([routeAnswers("direct", "normal"), outcomeAnswers("finish", "none", 4)])
+		stubFetch([routeAnswers("default", "normal"), outcomeAnswers("finish", "none", 4)])
 		const messages = [
 			{ info: { role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "fix the bug" }] },
 			{ info: { role: "assistant", time: { created: 2 } }, parts: [{ type: "text", text: "done" }] },
@@ -780,7 +775,7 @@ describe("OpenCode V1 plugin wiring", () => {
 
 	it("passes the assistant's final response to the outcome judge so text-only deliverables can finish", async () => {
 		enableJev()
-		stubFetch([routeAnswers("direct", "normal"), outcomeAnswers("finish", "none", 4)])
+		stubFetch([routeAnswers("default", "normal"), outcomeAnswers("finish", "none", 4)])
 		const prompt = "帮我生成一首古诗，给我看下，我满意了再落盘"
 		const reply = "《山居秋晚》\n空山新雨洗清秋，\n一径松风入小楼。\n你看这首是否满意？满意的话我再落盘到 essay.txt。"
 		const messages = [
@@ -817,7 +812,7 @@ describe("OpenCode V1 plugin wiring", () => {
 
 	it("writes route warnings to the warning log instead of the console", async () => {
 		enableJev()
-		stubFetch([routeAnswers("direct", "normal", 0.5)])
+		stubFetch([routeAnswers("default", "normal", 0.4)])
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
 		try {
 			const { hooks } = await setup()
@@ -825,8 +820,8 @@ describe("OpenCode V1 plugin wiring", () => {
 			const path = join(logDir, "warnings-s1.log")
 			await vi.waitFor(() => {
 				const text = existsSync(path) ? readFileSync(path, "utf8") : ""
-				expect(text).toContain("[jev] plan_strategy confidence 0.50 < 0.8; defaulting to direct")
-				expect(text).toContain("[jev] tier confidence 0.50 < 0.8; keeping current reasoning effort")
+				expect(text).toContain("[jev] access_mode confidence 0.40 < 0.5; defaulting to default")
+				expect(text).toContain("[jev] tier confidence 0.40 < 0.5; keeping current reasoning effort")
 			})
 			expect(warn).not.toHaveBeenCalled()
 		} finally {

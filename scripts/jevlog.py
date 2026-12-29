@@ -35,8 +35,7 @@ def main(argv):
 
     if "--lines" in flags:
         for raw, row in rows:
-            phase = row.get("correctionPhase", "")
-            print(f"{row.get('decisionKind','?'):10} | {phase:9} | {row.get('effective','')[:80]} | {row.get('error','')}")
+            print(f"{row.get('decisionKind','?'):10} | {str(row.get('effective',''))[:80]} | {row.get('error','')}")
 
     def take_values(flag):
         out = []

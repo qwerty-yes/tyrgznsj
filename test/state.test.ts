@@ -6,9 +6,6 @@ import {
 	escalateTier,
 	newTaskId,
 	restoreState,
-	toExecutingPhase,
-	toPlanOnlyPhase,
-	toPlanPhase,
 	withEscalatedTier,
 	type JevState,
 } from "../src/state.ts"
@@ -18,7 +15,8 @@ function sampleState(): JevState {
 		schemaVersion: 1,
 		taskId: "t-1",
 		originalPrompt: "fix the login bug",
-		phase: "direct",
+		accessMode: "default",
+		responsePace: "normal",
 		tier: "normal",
 		correctionsUsed: 0,
 	}
@@ -30,31 +28,15 @@ describe("state machine", () => {
 		expect(ids.size).toBe(100)
 	})
 
-	it("createTaskState starts in direct with the given tier and optional reasoning effort variant", () => {
-		const state = createTaskState("do it", "strong", "max")
-		expect(state.phase).toBe("direct")
+	it("createTaskState stores the access mode, response pace, tier and optional reasoning effort variant", () => {
+		const state = createTaskState("do it", "read_only", "strong", "max", "unhurried")
+		expect(state.accessMode).toBe("read_only")
+		expect(state.responsePace).toBe("unhurried")
 		expect(state.tier).toBe("strong")
 		expect(state.correctionsUsed).toBe(0)
 		expect(state.variant).toBe("max")
-		expect(createTaskState("x", "small").variant).toBeUndefined()
-	})
-
-	it("transitions direct → planning/plan_only", () => {
-		const base = sampleState()
-		expect(toPlanPhase(base, "plan_then_execute").phase).toBe("planning")
-		expect(toPlanPhase(base, "plan_only").phase).toBe("plan_only")
-	})
-
-	it("transitions planning → executing and preserves task identity", () => {
-		const planning = toPlanPhase(sampleState(), "plan_then_execute")
-		const executing = toExecutingPhase(planning)
-		expect(executing.phase).toBe("executing")
-		expect(executing.taskId).toBe(planning.taskId)
-	})
-
-	it("degrades planning to plan_only", () => {
-		const planning = toPlanPhase(sampleState(), "plan_then_execute")
-		expect(toPlanOnlyPhase(planning).phase).toBe("plan_only")
+		expect(createTaskState("x", "default", "small").variant).toBeUndefined()
+		expect(createTaskState("x", "default", "small").responsePace).toBe("normal")
 	})
 
 	it("consumes corrections and reports the remaining budget", () => {
@@ -85,7 +67,7 @@ describe("state machine", () => {
 	})
 
 	it("restores valid persisted state", () => {
-		const state = toPlanPhase({ ...sampleState(), correctionsUsed: 1 }, "plan_then_execute")
+		const state = { ...sampleState(), accessMode: "read_only" as const, correctionsUsed: 1 }
 		const restored = restoreState(JSON.parse(JSON.stringify(state)))
 		expect(restored).toEqual(state)
 	})
@@ -94,7 +76,10 @@ describe("state machine", () => {
 		expect(restoreState(undefined)).toBeUndefined()
 		expect(restoreState(null)).toBeUndefined()
 		expect(restoreState({ taskId: "t" })).toBeUndefined()
-		expect(restoreState({ ...sampleState(), phase: "vibing" })).toBeUndefined()
+		expect(restoreState({ ...sampleState(), accessMode: "vibing" })).toBeUndefined()
+		expect(restoreState({ ...sampleState(), responsePace: "rushed" })).toBeUndefined()
+		expect(restoreState({ ...sampleState(), responsePace: 1 })).toBeUndefined()
+		expect(restoreState({ ...sampleState(), responsePace: undefined })?.responsePace).toBe("normal")
 		expect(restoreState({ ...sampleState(), tier: "ultra" })).toBeUndefined()
 		expect(restoreState({ ...sampleState(), correctionsUsed: -1 })).toBeUndefined()
 		expect(restoreState({ ...sampleState(), correctionsUsed: 1.5 })).toBeUndefined()

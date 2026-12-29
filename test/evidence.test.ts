@@ -166,12 +166,13 @@ describe("buildOutcomeEvidence", () => {
 	it("truncates the task prompt to the text limit and carries optional parts", () => {
 		const evidence = buildOutcomeEvidence({
 			originalPrompt: "p".repeat(TEXT_TRUNCATE_CHARS + 50),
-			phase: "executing",
+			accessMode: "default",
 			contextMessages: [toolMessage("read", "ok")],
 			gitDiffStat: " file | 1 +",
 			approvedActions: ["bash ls"],
 		})
 		expect(evidence.task_prompt.length).toBeLessThanOrEqual(TEXT_TRUNCATE_CHARS + 20)
+		expect(evidence.access_mode).toBe("default")
 		expect(evidence.git_diff_stat).toBe(" file | 1 +")
 		expect(evidence.approved_operations).toEqual(["bash ls"])
 		expect(evidence.tool_evidence).toHaveLength(1)
@@ -180,10 +181,11 @@ describe("buildOutcomeEvidence", () => {
 	it("omits empty optional parts", () => {
 		const evidence = buildOutcomeEvidence({
 			originalPrompt: "task",
-			phase: "direct",
+			accessMode: "read_only",
 			contextMessages: [],
 			assistantResponse: "   ",
 		})
+		expect(evidence.access_mode).toBe("read_only")
 		expect(evidence).not.toHaveProperty("approved_operations")
 		expect(evidence).not.toHaveProperty("git_diff_stat")
 		expect(evidence).not.toHaveProperty("assistant_response")
@@ -192,7 +194,7 @@ describe("buildOutcomeEvidence", () => {
 	it("includes the assistant's final response, truncated and with sensitive content omitted", () => {
 		const evidence = buildOutcomeEvidence({
 			originalPrompt: "write a poem",
-			phase: "direct",
+			accessMode: "default",
 			contextMessages: [],
 			assistantResponse: "《山居秋晚》\n空山新雨洗清秋，\n你满意的话我再落盘。",
 		})
@@ -201,7 +203,7 @@ describe("buildOutcomeEvidence", () => {
 
 		const long = buildOutcomeEvidence({
 			originalPrompt: "task",
-			phase: "direct",
+			accessMode: "default",
 			contextMessages: [],
 			assistantResponse: "诗".repeat(TEXT_TRUNCATE_CHARS + 20),
 		})
@@ -210,7 +212,7 @@ describe("buildOutcomeEvidence", () => {
 
 		const sensitive = buildOutcomeEvidence({
 			originalPrompt: "task",
-			phase: "direct",
+			accessMode: "default",
 			contextMessages: [],
 			assistantResponse: "Authorization: Bearer secret-token-123456",
 		})

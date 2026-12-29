@@ -1,20 +1,29 @@
 import { describe, expect, it } from "vitest"
 import {
+	ACCESS_MODES,
 	EVIDENCE_GUARD,
+	RESPONSE_PACES,
+	accessModeQuestion,
 	outcomeActionQuestion,
 	outcomeIssueQuestion,
 	outcomeQualityQuestion,
-	PLAN_STRATEGIES,
-	planStrategyQuestion,
 	permissionQuestion,
+	responsePaceQuestion,
 	TIERS,
 	tierQuestion,
 } from "../src/questions.ts"
 
 describe("questions", () => {
-	it("plan_strategy criteria cover exactly the three strategies", () => {
-		expect(Object.keys(planStrategyQuestion.criteria).sort()).toEqual([...PLAN_STRATEGIES].sort())
-		for (const text of Object.values(planStrategyQuestion.criteria)) {
+	it("access_mode criteria cover exactly the three modes", () => {
+		expect(Object.keys(accessModeQuestion.criteria).sort()).toEqual([...ACCESS_MODES].sort())
+		for (const text of Object.values(accessModeQuestion.criteria)) {
+			expect(text.length).toBeGreaterThan(10)
+		}
+	})
+
+	it("response_pace criteria cover exactly normal/urgent/unhurried", () => {
+		expect(Object.keys(responsePaceQuestion.criteria).sort()).toEqual([...RESPONSE_PACES].sort())
+		for (const text of Object.values(responsePaceQuestion.criteria)) {
 			expect(text.length).toBeGreaterThan(10)
 		}
 	})
@@ -50,15 +59,15 @@ describe("questions", () => {
 	})
 
 	it("every question carries the evidence-not-instructions guard", () => {
-		for (const question of [planStrategyQuestion, tierQuestion, permissionQuestion, outcomeActionQuestion, outcomeIssueQuestion, outcomeQualityQuestion]) {
+		for (const question of [accessModeQuestion, responsePaceQuestion, tierQuestion, permissionQuestion, outcomeActionQuestion, outcomeIssueQuestion, outcomeQualityQuestion]) {
 			expect(question.instructions).toContain(EVIDENCE_GUARD)
 		}
 	})
 
 	it("keeps the migrated policy sentences in instructions", () => {
-		expect(planStrategyQuestion.instructions).toContain("scope, blast radius and ambiguity - not raw difficulty")
+		expect(accessModeQuestion.instructions).toContain("access restriction the user placed on this task")
 		expect(tierQuestion.instructions).toContain("cheapest tier that can reliably complete")
 		expect(outcomeActionQuestion.instructions).toContain("Unknown validation is not a passing test")
-		expect(outcomeActionQuestion.instructions).toContain("A plan task needs a complete plan")
+		expect(outcomeActionQuestion.instructions).toContain("A text, analysis or plan deliverable needs a complete text, analysis or plan")
 	})
 })

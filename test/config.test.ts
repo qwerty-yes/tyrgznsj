@@ -23,7 +23,8 @@ describe("loadConfig", () => {
 			url: DEFAULT_JEV_URL,
 			model: DEFAULT_JEV_MODEL,
 			timeoutMs: 3000,
-			routeConfidence: 0.8,
+			routeConfidence: 0.5,
+			paceConfidence: 0.8,
 			permissionConfidence: 0.9,
 			outcomeConfidence: 0.8,
 			maxCorrections: 2,
@@ -69,6 +70,7 @@ describe("loadConfig", () => {
 			OPENCODE_JEV_MODEL: "custom/jev-2",
 			OPENCODE_JEV_TIMEOUT_MS: "5000",
 			OPENCODE_JEV_ROUTE_CONFIDENCE: "0.7",
+			OPENCODE_JEV_PACE_CONFIDENCE: "0.75",
 			OPENCODE_JEV_PERMISSION_CONFIDENCE: "0.95",
 			OPENCODE_JEV_OUTCOME_CONFIDENCE: "0.6",
 			OPENCODE_JEV_MAX_CORRECTIONS: "1",
@@ -86,6 +88,7 @@ describe("loadConfig", () => {
 			model: "custom/jev-2",
 			timeoutMs: 5000,
 			routeConfidence: 0.7,
+			paceConfidence: 0.75,
 			permissionConfidence: 0.95,
 			outcomeConfidence: 0.6,
 			maxCorrections: 1,
@@ -104,6 +107,7 @@ describe("loadConfig", () => {
 
 	it("rejects confidences out of bounds", () => {
 		expect(load({ ...VALID_ENV, OPENCODE_JEV_ROUTE_CONFIDENCE: "1.5" }).config).toBeUndefined()
+		expect(load({ ...VALID_ENV, OPENCODE_JEV_PACE_CONFIDENCE: "-0.1" }).config).toBeUndefined()
 		expect(load({ ...VALID_ENV, OPENCODE_JEV_PERMISSION_CONFIDENCE: "-0.1" }).config).toBeUndefined()
 	})
 

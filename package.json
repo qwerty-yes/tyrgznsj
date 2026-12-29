@@ -1,7 +1,7 @@
 {
 	"name": "opencode-sentinel",
 	"version": "0.2.0",
-	"description": "OpenCode Sentinel: JEV decision points (plan strategy, model tier routing, permission adjudication, outcome judgment) as an OpenCode plugin.",
+	"description": "OpenCode Sentinel: JEV decision points (access-mode permission gate, model tier routing, permission adjudication, outcome judgment) as an OpenCode plugin.",
 	"license": "MIT",
 	"type": "module",
 	"main": "./index.ts",

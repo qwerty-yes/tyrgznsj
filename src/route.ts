@@ -1,25 +1,37 @@
 /**
- * Decisions ① + ② — plan_strategy and reasoning effort tier (docs/design.md §4.1).
+ * Decisions ① + ② — access_mode (permission gate), response_pace (preference
+ * gate) and reasoning effort tier (docs/design.md §4.1).
  *
- * One JEV request asks both questions when a user prompt is admitted. Tier
- * mapping stays on the current model and applies a reasoning-effort variant;
- * unsupported variants warn once and skip, never throw.
+ * One JEV request asks all three questions when a user prompt is admitted.
+ * Tier mapping stays on the current model and applies a reasoning-effort
+ * variant; unsupported variants warn once and skip, never throw. The access
+ * mode is a task-level gate; low confidence or failure always falls back to
+ * `default`. Response pace falls back to `normal`.
  */
 
 import type { JevClient, JevDecideRequest, JevResponse, JevUsage } from "./client.ts"
 import { JevError } from "./client.ts"
 import type { JevConfig } from "./config.ts"
 import { scrubSecretLiterals, truncateText } from "./evidence.ts"
-import { planStrategyQuestion, tierQuestion, type PlanStrategy, type Tier } from "./questions.ts"
+import {
+	accessModeQuestion,
+	responsePaceQuestion,
+	tierQuestion,
+	type AccessMode,
+	type ResponsePace,
+	type Tier,
+} from "./questions.ts"
 
 export interface RouteDecision {
-	planStrategy: PlanStrategy
+	accessMode: AccessMode
+	responsePace: ResponsePace
 	/** Tier the router selected; its variant is only applied when `switchTier` is true. */
 	tier: Tier
 	switchTier: boolean
-	planConfidence: number | undefined
+	accessConfidence: number | undefined
+	paceConfidence: number | undefined
 	tierConfidence: number | undefined
-	/** Downgrade notes for the log (empty when both answers were confident). */
+	/** Downgrade notes for the log (empty when all answers were confident). */
 	degradations: string[]
 	/** Sanitized reason when the JEV request itself failed. */
 	errorReason: string | undefined
@@ -29,9 +41,8 @@ export interface RouteDecision {
 }
 
 /**
- * Ask plan_strategy + tier in one request. Never throws: routing failure
- * degrades to direct + keep-current-effort (routing is an optimization, not a
- * gate — fail-closed applies to permissions only).
+ * Ask access_mode + response_pace + tier in one request. Never throws: routing
+ * failure degrades to default access, normal pace and keep-current-effort.
  */
 export async function decideRoute(
 	decide: JevClient["decide"],
@@ -41,7 +52,11 @@ export async function decideRoute(
 ): Promise<RouteDecision> {
 	const request: JevDecideRequest = {
 		state: { task_prompt: scrubSecretLiterals(truncateText(prompt, 2000), [config.apiKey]) },
-		questions: { plan_strategy: planStrategyQuestion, tier: tierQuestion },
+		questions: {
+			access_mode: accessModeQuestion,
+			response_pace: responsePaceQuestion,
+			tier: tierQuestion,
+		},
 	}
 
 	let response: JevResponse
@@ -50,34 +65,49 @@ export async function decideRoute(
 	} catch (error) {
 		const reason = error instanceof JevError ? error.reason : "transport_or_schema_error"
 		return {
-			planStrategy: "direct",
+			accessMode: "default",
+			responsePace: "normal",
 			tier: fallbackTier,
 			switchTier: false,
-			planConfidence: undefined,
+			accessConfidence: undefined,
+			paceConfidence: undefined,
 			tierConfidence: undefined,
-			degradations: [`route request failed (${reason}); defaulting to direct, keeping current reasoning effort`],
+			degradations: [`route request failed (${reason}); defaulting to default access, normal pace, keeping current reasoning effort`],
 			errorReason: String(reason),
 			latencyMs: undefined,
 			usage: undefined,
 		}
 	}
 
-	const planAnswer = response.answers["plan_strategy"]
+	const accessAnswer = response.answers["access_mode"]
+	const paceAnswer = response.answers["response_pace"]
 	const tierAnswer = response.answers["tier"]
 	const degradations: string[] = []
 
-	let planStrategy: PlanStrategy
-	let planConfidence: number | undefined
-	if (planAnswer?.type === "choice" && planAnswer.confidence >= config.routeConfidence) {
-		planStrategy = planAnswer.choice as PlanStrategy
-		planConfidence = planAnswer.confidence
-	} else if (planAnswer?.type === "choice") {
-		planStrategy = "direct"
-		planConfidence = planAnswer.confidence
-		degradations.push(`plan_strategy confidence ${planAnswer.confidence.toFixed(2)} < ${config.routeConfidence}; defaulting to direct`)
+	let accessMode: AccessMode
+	let accessConfidence: number | undefined
+	if (accessAnswer?.type === "choice" && accessAnswer.confidence >= config.routeConfidence) {
+		accessMode = accessAnswer.choice as AccessMode
+		accessConfidence = accessAnswer.confidence
+	} else if (accessAnswer?.type === "choice") {
+		accessMode = "default"
+		accessConfidence = accessAnswer.confidence
+		degradations.push(`access_mode confidence ${accessAnswer.confidence.toFixed(2)} < ${config.routeConfidence}; defaulting to default`)
 	} else {
-		planStrategy = "direct"
-		degradations.push("plan_strategy answer missing; defaulting to direct")
+		accessMode = "default"
+		degradations.push("access_mode answer missing; defaulting to default")
+	}
+
+	let responsePace: ResponsePace = "normal"
+	let paceConfidence: number | undefined
+	if (paceAnswer?.type === "choice" && paceAnswer.confidence >= config.paceConfidence) {
+		responsePace = paceAnswer.choice as ResponsePace
+		paceConfidence = paceAnswer.confidence
+	} else if (paceAnswer?.type === "choice") {
+		paceConfidence = paceAnswer.confidence
+		degradations.push(`response_pace confidence ${paceAnswer.confidence.toFixed(2)} < ${config.paceConfidence}; defaulting to normal`)
+	} else {
+		degradations.push("response_pace answer missing; defaulting to normal")
 	}
 
 	let tier: Tier = fallbackTier
@@ -94,7 +124,19 @@ export async function decideRoute(
 		degradations.push("tier answer missing; keeping current reasoning effort")
 	}
 
-	return { planStrategy, tier, switchTier, planConfidence, tierConfidence, degradations, errorReason: undefined, latencyMs: response.latencyMs, usage: response.usage }
+	return {
+		accessMode,
+		responsePace,
+		tier,
+		switchTier,
+		accessConfidence,
+		paceConfidence,
+		tierConfidence,
+		degradations,
+		errorReason: undefined,
+		latencyMs: response.latencyMs,
+		usage: response.usage,
+	}
 }
 
 /** Structural subset of OpenCode's model metadata that effort routing needs. */
@@ -146,76 +188,48 @@ export function applyTierVariant(input: TierVariantInput): TierVariantResult {
 	return { applied: true, variant, skippedReason: undefined }
 }
 
-/** Shell-style tools whose command is gated by the read-only allowlist. */
+/** Shell-style tools whose command is gated by the access-mode direction check. */
 export const SHELL_TOOLS: ReadonlySet<string> = new Set(["bash", "powershell", "shell"])
 
-/** Built-in tools that survive the read-only plan phase (shell gated separately). */
-export const PLAN_PHASE_TOOLS: ReadonlySet<string> = new Set([
-	"read",
-	"grep",
-	"glob",
-	"find",
-	"ls",
-	"list",
-	"webfetch",
-	"websearch",
-	"question",
-	"questionnaire",
-	"pwd",
-	"bash",
-	"powershell",
-	"shell",
-])
-
-/** Custom/MCP tools are dropped; edit/write dropped; shell kept for read-only allowlist use. */
-export function planPhaseTools(activeTools: readonly string[]): string[] {
-	return activeTools.filter((name) => PLAN_PHASE_TOOLS.has(name))
-}
-
-export function planInstruction(strategy: "plan_only" | "plan_then_execute"): string {
-	if (strategy === "plan_only") {
-		return `[JEV PLAN-ONLY PHASE - READ-ONLY]
-The requested deliverable for this task is a plan, analysis, or review - not an implementation.
+/**
+ * System instruction appended for restricted access modes. `default` returns
+ * undefined (no extra instruction). The explicit user request always wins.
+ */
+export function accessModeInstruction(mode: AccessMode): string | undefined {
+	if (mode === "read_only") {
+		return `[JEV ACCESS MODE - READ-ONLY]
+This task is read-only: do not create, modify or delete files or run commands that write or change state.
 Restrictions:
-- edit and write tools are disabled
-- shell is restricted to an allowlist of read-only commands
-- custom tools are disabled
-Deliver the complete requested plan or analysis. Do NOT implement any changes.`
+- write-related tools are disabled
+- write-related shell commands, redirections and inline script writes are blocked
+- read-only shell commands and read/neutral tools are allowed
+Deliver the requested reading, analysis, explanation, review or plan as text only. If the user explicitly asks for a change, explain that this task was classified as read-only and ask them to confirm.`
 	}
-	return `[JEV PLAN PHASE - READ-ONLY]
-This task was routed through a read-only planning phase before execution.
+	if (mode === "write_only") {
+		return `[JEV ACCESS MODE - WRITE-ONLY]
+This task is write-only: do not read existing files or run commands that read state.
 Restrictions:
-- edit and write tools are disabled
-- shell is restricted to an allowlist of read-only commands
-- custom tools are disabled
-First produce a concise, numbered implementation plan under a "Plan:" header: files to touch, ordered steps, risks, and how each step will be verified.
-Do NOT make any changes in this phase. When the plan is delivered, execution continues automatically from the plan; do not claim that execution has started yet.`
-}
-
-export function executionInstruction(): string {
-	return `[JEV EXECUTION PHASE]
-The plan has been accepted and the read-only planning phase is complete; the full tool set is restored.
-Execute the plan above now, in this session:
-- follow the numbered plan in order
-- verify each step the way the plan promised
-- when finished, summarize what was done and how it was verified`
+- read-related tools are disabled
+- read-related shell commands and inline script reads are blocked
+- write commands and write/neutral tools are allowed; writes still go through JEV permission checks
+Create or write the requested output directly from the details in the request, using write/edit tools only.`
+	}
+	return undefined
 }
 
 /**
- * Whether assistant text delivered something that reads as a plan. Used by the
- * planning self-healing guard: without a plan there is nothing to validate and
- * nothing to execute, so the model is nudged instead of being rejected.
+ * System instruction appended for the response pace preference. `normal`
+ * returns undefined. Pace only changes answer style/verbosity; it never
+ * changes tier, permissions or safety rules. Explicit user format requests win.
  */
-export function hasPlanEvidence(text: string): boolean {
-	return /(?:\bplan\b|计划)\s*[:：]/i.test(text) || /(?:^|\n)\s*#{1,6}\s.*(?:\bplan\b|计划)/i.test(text)
-}
-
-/** Deterministic nudge injected when a planning run ends without a plan. */
-export function planNudgeMessage(taskId: string, correctionsUsed: number, maxCorrections: number): string {
-	return [
-		`[jev correction ${correctionsUsed}/${maxCorrections}; task ${taskId}] planning-phase guard`,
-		"You are still in the read-only planning phase. The last run ended without a plan; edit/write and mutating shell calls are blocked and cannot succeed.",
-		'Reply now with a concise, numbered implementation plan as plain text under a "Plan:" header: files to touch, ordered steps, risks, and how each step will be verified.',
-		"Do not call edit, write, or mutating shell commands in this phase.",
-	].join("\n")
+export function responsePaceInstruction(pace: ResponsePace): string | undefined {
+	if (pace === "urgent") {
+		return `[JEV RESPONSE PACE - URGENT]
+The user wants a fast, urgent response. Prioritize the fastest useful answer: be concise and direct, lead with the answer or result, keep explanations brief, and skip unnecessary background or verbosity. Still complete the requested deliverable accurately and keep all safety and verification requirements; the user's explicit format instructions always take priority.`
+	}
+	if (pace === "unhurried") {
+		return `[JEV RESPONSE PACE - UNHURRIED]
+The user is not in a hurry and prefers a thorough, careful answer. Be complete and detailed: check edge cases, explain important reasoning and steps, and polish the result. Stay accurate and avoid unnecessary padding; the user's explicit format instructions always take priority.`
+	}
+	return undefined
 }

@@ -25,6 +25,7 @@ export interface JevConfig {
 	timeoutMs: number
 	variants: JevVariants
 	routeConfidence: number
+	paceConfidence: number
 	permissionConfidence: number
 	outcomeConfidence: number
 	/** Hard-capped at MAX_CORRECTIONS_HARD_CAP. */
@@ -150,9 +151,13 @@ export function loadConfig(options: LoadConfigOptions): ConfigResult {
 		return unavailable(`jev: ${ENV_PREFIX}VARIANT_SMALL/NORMAL/STRONG must not contain whitespace`)
 	}
 
-	const routeConfidence = parseNumber(env[`${ENV_PREFIX}ROUTE_CONFIDENCE`]) ?? 0.8
+	const routeConfidence = parseNumber(env[`${ENV_PREFIX}ROUTE_CONFIDENCE`]) ?? 0.5
 	if (Number.isNaN(routeConfidence) || routeConfidence < 0 || routeConfidence > 1) {
 		return unavailable(`jev: ${ENV_PREFIX}ROUTE_CONFIDENCE must be within [0, 1]`)
+	}
+	const paceConfidence = parseNumber(env[`${ENV_PREFIX}PACE_CONFIDENCE`]) ?? 0.8
+	if (Number.isNaN(paceConfidence) || paceConfidence < 0 || paceConfidence > 1) {
+		return unavailable(`jev: ${ENV_PREFIX}PACE_CONFIDENCE must be within [0, 1]`)
 	}
 	const permissionConfidence = parseNumber(env[`${ENV_PREFIX}PERMISSION_CONFIDENCE`]) ?? 0.9
 	if (Number.isNaN(permissionConfidence) || permissionConfidence < 0 || permissionConfidence > 1) {
@@ -184,6 +189,7 @@ export function loadConfig(options: LoadConfigOptions): ConfigResult {
 			timeoutMs: timeoutRaw,
 			variants,
 			routeConfidence,
+			paceConfidence,
 			permissionConfidence,
 			outcomeConfidence,
 			maxCorrections,

@@ -44,8 +44,8 @@ describe("appendDecisionLog", () => {
 			timestamp: "2026-10-07T00:00:00.000Z",
 			decisionKind: "route",
 			taskId: "t1",
-			questions: ["plan_strategy", "tier"],
-			effective: "phase=direct; tier=normal",
+			questions: ["access_mode", "tier"],
+			effective: "access=default; tier=normal",
 		})
 		await appendDecisionLog(logDir, "session-1", {
 			timestamp: "2026-10-07T00:00:01.000Z",
@@ -59,7 +59,7 @@ describe("appendDecisionLog", () => {
 		expect(lines).toHaveLength(2)
 		const first = JSON.parse(lines[0]!) as Record<string, unknown>
 		expect(first["decisionKind"]).toBe("route")
-		expect(first["effective"]).toBe("phase=direct; tier=normal")
+		expect(first["effective"]).toBe("access=default; tier=normal")
 		const second = JSON.parse(lines[1]!) as Record<string, unknown>
 		expect(second["taskId"]).toBe("t1")
 		if (process.platform !== "win32") {
@@ -88,7 +88,7 @@ describe("appendDecisionLog", () => {
 			timestamp: "2026-10-07T00:00:00.000Z",
 			decisionKind: "route" as const,
 			taskId: "t1",
-			effective: "direct",
+			effective: "default",
 		}
 		await appendDecisionLog(logDir, "a", entry)
 		await appendDecisionLog(logDir, "b", entry)
@@ -108,7 +108,7 @@ describe("readDecisionLog", () => {
 			timestamp: "2026-10-07T00:00:00.000Z",
 			decisionKind: "route",
 			taskId: "t1",
-			effective: "direct, small",
+			effective: "default, small",
 		})
 		await appendFile(join(logDir, decisionLogFilename("s")), "not json\n{\"missing\":\"kind\"}\n")
 		await appendDecisionLog(logDir, "s", {
@@ -119,7 +119,7 @@ describe("readDecisionLog", () => {
 		})
 		const entries = await readDecisionLog(logDir, "s")
 		expect(entries).toHaveLength(2)
-		expect(entries[0]?.effective).toBe("direct, small")
+		expect(entries[0]?.effective).toBe("default, small")
 		expect(entries[1]?.decisionKind).toBe("outcome")
 	})
 })

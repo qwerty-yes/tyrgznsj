@@ -172,7 +172,7 @@ export function buildToolEvidence(messages: readonly EvidenceContextMessage[]): 
 
 export interface OutcomeEvidenceInput {
 	originalPrompt: string
-	phase: "direct" | "planning" | "executing" | "plan_only"
+	accessMode: "default" | "read_only" | "write_only"
 	contextMessages: readonly EvidenceContextMessage[]
 	/** Text of the assistant's final response in the run being judged. */
 	assistantResponse?: string
@@ -184,7 +184,7 @@ export interface OutcomeEvidenceInput {
 
 export interface OutcomeEvidence {
 	task_prompt: string
-	phase: "direct" | "planning" | "executing" | "plan_only"
+	access_mode: "default" | "read_only" | "write_only"
 	tool_evidence: ToolEvidenceEntry[]
 	assistant_response?: string
 	approved_operations?: string[]
@@ -194,7 +194,7 @@ export interface OutcomeEvidence {
 export function buildOutcomeEvidence(input: OutcomeEvidenceInput): OutcomeEvidence {
 	const evidence: OutcomeEvidence = {
 		task_prompt: truncateText(input.originalPrompt, TEXT_TRUNCATE_CHARS),
-		phase: input.phase,
+		access_mode: input.accessMode,
 		tool_evidence: buildToolEvidence(input.contextMessages),
 	}
 	const assistantResponse = input.assistantResponse?.trim()

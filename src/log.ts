@@ -22,7 +22,6 @@ export interface DecisionLogEntry {
 	timestamp: string
 	decisionKind: DecisionKind
 	taskId: string
-	correctionPhase?: "planning" | "executing"
 	/** Question ids that were asked. */
 	questions?: string[]
 	answers?: Record<string, DecisionAnswerSummary>

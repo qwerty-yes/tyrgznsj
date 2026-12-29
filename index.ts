@@ -2,12 +2,12 @@
  * OpenCode Sentinel: JEV decision points for OpenCode (V1 plugin API, OpenCode 1.19.x).
  *
  * Four decision points, mapped onto OpenCode's V1 plugin hooks:
- *   1. route       — chat.message: plan_strategy + tier, applying a
- *                    reasoning-effort variant on the current model for this run
- *   2. plan phase  — chat.message: read-only instruction in `message.system` +
- *                    `message.tools`; enforced by tool.execute.before
- *   3. permission  — tool.execute.before: phase gate, hard denies, JEV verdicts
- *                    (JEV `ask` falls through to OpenCode's native prompt)
+ *   1. route       — chat.message: access_mode (permission gate) + tier,
+ *                    applying a reasoning-effort variant on the current model
+ *   2. access mode — chat.message: read-only / write-only instruction appended
+ *                    to `message.system`; enforced by tool.execute.before
+ *   3. permission  — tool.execute.before: hard denies, permission gate, JEV
+ *                    verdicts (JEV `ask` falls through to OpenCode's native prompt)
  *   4. outcome     — event `session.idle`: judge the finished run, then inject
  *                    a bounded correction and continue the same session
  *
@@ -25,15 +25,12 @@ import { describeSkipReason, formatConfidence, formatDemoSummary } from "./src/d
 import type { EvidenceContextMessage } from "./src/evidence.ts"
 import { appendDecisionLog, appendWarningLog, readDecisionLog, type DecisionLogEntry } from "./src/log.ts"
 import { judgeOutcome } from "./src/outcome.ts"
-import { adjudicate, BUILTIN_READ_TOOLS, isHardDenied, isSafeCommand } from "./src/permission.ts"
+import { adjudicate, BUILTIN_READ_TOOLS, evaluateAccessGate, isHardDenied } from "./src/permission.ts"
 import {
+	accessModeInstruction,
 	applyTierVariant,
 	decideRoute,
-	executionInstruction,
-	hasPlanEvidence,
-	planInstruction,
-	planNudgeMessage,
-	planPhaseTools,
+	responsePaceInstruction,
 	SHELL_TOOLS,
 	type ModelLike,
 } from "./src/route.ts"
@@ -42,8 +39,6 @@ import {
 	consumeCorrection,
 	createTaskState,
 	escalateTier,
-	toExecutingPhase,
-	toPlanPhase,
 	withEscalatedTier,
 	type JevState,
 } from "./src/state.ts"
@@ -51,6 +46,8 @@ import {
 const execFileAsync = promisify(execFile)
 /** Prompts the plugin injects itself; they must never be routed as new tasks. */
 const PLUGIN_TEXT = /^\[jev\b/i
+/** Demo notices are UI-only; they must never appear in the model's context. */
+const DEMO_NOTICE_TEXT = /^\[jev demo\]/i
 /** Host commands, not user tasks. */
 const HOST_COMMAND = /^\/(?:jev|undo|redo)\b/i
 
@@ -96,6 +93,8 @@ interface SessionRuntime {
 	demo: boolean
 	/** Human-readable demo lines collected for the current task. */
 	demoEvents: string[]
+	/** Permission gate is active only for the first reply of the task. */
+	gateActive: boolean
 }
 
 async function resultData<T>(call: Promise<SdkResult<T>>): Promise<T | undefined> {
@@ -161,6 +160,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 				off: false,
 				demo: false,
 				demoEvents: [],
+				gateActive: false,
 			}
 			sessions.set(sessionID, entry)
 		}
@@ -296,37 +296,19 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 		return { assistantCount, lastAssistantError, evidence, assistantText, finalAssistantText, currentModelRef }
 	}
 
-	/** Tool map for the read-only plan phases (best effort; inert on 1.19.x). */
-	async function planToolMap(): Promise<Record<string, boolean> | undefined> {
-		const ids = await resultData<string[]>(client.tool.ids())
-		if (ids === undefined) return undefined
-		const keep = new Set(planPhaseTools(ids))
-		const map: Record<string, boolean> = {}
-		for (const id of ids) map[id] = keep.has(id)
-		return map
-	}
-
-	function appendSystemInstruction(
-		output: { message: { system?: string; tools?: Record<string, boolean> } },
-		instruction: string,
-	): void {
+	function appendSystemInstruction(output: { message: { system?: string } }, instruction: string): void {
 		output.message.system =
 			output.message.system !== undefined && output.message.system !== ""
 				? `${output.message.system}\n\n${instruction}`
 				: instruction
 	}
 
-	/** Inject the read-only plan instruction (decision 2) for planning phases. */
-	async function applyPlanInstructions(
-		state: JevState,
-		output: { message: { system?: string; tools?: Record<string, boolean> } },
-	): Promise<void> {
-		if (state.phase !== "planning" && state.phase !== "plan_only") return
-		const instruction = planInstruction(state.phase === "plan_only" ? "plan_only" : "plan_then_execute")
-		appendSystemInstruction(output, instruction)
-		// Informational on 1.19.x; enforcement is tool.execute.before.
-		const tools = await planToolMap()
-		if (tools !== undefined) output.message.tools = tools
+	/** Inject access-mode and response-pace instructions (decision 2); default/normal add nothing. */
+	function applyTaskInstructions(state: JevState, output: { message: { system?: string } }): void {
+		const accessInstruction = accessModeInstruction(state.accessMode)
+		if (accessInstruction !== undefined) appendSystemInstruction(output, accessInstruction)
+		const paceInstruction = responsePaceInstruction(state.responsePace)
+		if (paceInstruction !== undefined) appendSystemInstruction(output, paceInstruction)
 	}
 
 	/** Catalogue of configured models from the host, including reasoning-effort variants. */
@@ -423,7 +405,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 		const footer = [`session ${sessionID}`]
 		if (entry.task !== undefined) {
 			footer.push(
-				`task ${entry.task.taskId} (phase ${entry.task.phase}, tier ${entry.task.tier}, corrections ${entry.task.correctionsUsed}/${config.maxCorrections})`,
+				`task ${entry.task.taskId} (access ${entry.task.accessMode}, pace ${entry.task.responsePace}, tier ${entry.task.tier}, corrections ${entry.task.correctionsUsed}/${config.maxCorrections})`,
 			)
 		} else {
 			footer.push("no active task")
@@ -436,6 +418,9 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 	async function handleIdle(sessionID: string): Promise<void> {
 		const entry = runtime(sessionID)
 		if (entry.off) return
+		// The permission gate covers only the reply that just finished; any
+		// continuation (outcome correction) runs without the access restriction.
+		entry.gateActive = false
 		if (entry.busy) {
 			entry.idlePending = true
 			return
@@ -463,60 +448,12 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 					return
 				}
 
-				// Planning self-healing: a planning run that delivered no plan
-				// (e.g. it tried to write, got blocked, and gave up) is nudged back
-				// onto the read-only plan instruction before the outcome judge runs.
-				if (state.phase === "planning" && !hasPlanEvidence(run.assistantText)) {
-					if (state.correctionsUsed < config.maxCorrections) {
-						const next = consumeCorrection(state)
-						entry.task = next
-						logDecision(sessionID, {
-							decisionKind: "outcome",
-							taskId,
-							correctionPhase: "planning",
-							questions: ["action"],
-							effective: "correction (plan missing)",
-						})
-						recordDemo(
-							entry,
-							`结果校验 → correction (plan missing)：规划未交付，注入纠正并继续（第 ${next.correctionsUsed}/${config.maxCorrections} 次）`,
-						)
-						const nudge = planNudgeMessage(taskId, next.correctionsUsed, config.maxCorrections)
-						if (!(await injectPrompt(sessionID, nudge, next))) {
-							entry.task = undefined
-							await flushDemo(sessionID, entry)
-							return
-						}
-						// The nudged run has finished; judge the new run.
-						continue
-					}
-					logWarning(sessionID, "plan was not delivered and corrections budget is exhausted")
-					logDecision(sessionID, {
-						decisionKind: "outcome",
-						taskId,
-						correctionPhase: "planning",
-						questions: ["action"],
-						effective: "settle (corrections budget exhausted)",
-					})
-					recordDemo(
-						entry,
-						"结果校验 → settle (corrections budget exhausted)：规划未交付，纠正预算耗尽",
-					)
-					void notify(
-						sessionID,
-						`Plan was not delivered and the corrections budget is exhausted (${state.correctionsUsed}/${config.maxCorrections}); execution did not start.`,
-					)
-					entry.task = undefined
-					await flushDemo(sessionID, entry)
-					return
-				}
-
 				let outcomeLog: Omit<DecisionLogEntry, "timestamp"> | undefined
 				const verdict = await judgeOutcome(
 					{
 						taskId: state.taskId,
 						originalPrompt: state.originalPrompt,
-						phase: state.phase,
+						accessMode: state.accessMode,
 						correctionsUsed: state.correctionsUsed,
 						contextMessages: run.evidence,
 						assistantResponse: run.finalAssistantText || run.assistantText,
@@ -542,40 +479,14 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 				}`
 
 				if (verdict.kind === "settle") {
-					if (state.phase === "planning" && verdict.reason === "finish") {
-						const next = toExecutingPhase(state)
-						entry.task = next
-						recordDemo(entry, `${outcomeDemo}：计划通过，自动进入执行阶段`)
-						if (!(await injectPrompt(sessionID, executionInstruction(), next))) {
-							entry.task = undefined
-							await flushDemo(sessionID, entry)
-							return
-						}
-						// The injected run has finished; judge the execution next.
-						continue
+					const settleEffect: Record<string, string> = {
+						finish: "任务完成",
+						low_confidence: "置信不足，直接收尾（不纠正）",
+						unavailable: "JEV 不可用，直接收尾",
+						invalid_answers: "返回无效答案，直接收尾",
+						context_too_large: "上下文超出上限，直接收尾",
 					}
-					if (state.phase === "planning") {
-						const why: Record<string, string> = {
-							low_confidence: "the plan was not accepted with sufficient confidence",
-							unavailable: "the outcome judge was unavailable",
-							invalid_answers: "the outcome judge returned invalid answers",
-							context_too_large: "the decision context was too large to validate the plan",
-						}
-						recordDemo(entry, `${outcomeDemo}：计划未通过，执行未开始`)
-						void notify(
-							sessionID,
-							`Plan was not accepted (${why[verdict.reason] ?? verdict.reason}); execution did not start.`,
-						)
-					} else {
-						const settleEffect: Record<string, string> = {
-							finish: "任务完成",
-							low_confidence: "置信不足，直接收尾（不纠正）",
-							unavailable: "JEV 不可用，直接收尾",
-							invalid_answers: "返回无效答案，直接收尾",
-							context_too_large: "上下文超出上限，直接收尾",
-						}
-						recordDemo(entry, `${outcomeDemo}：${settleEffect[verdict.reason] ?? "直接收尾"}`)
-					}
+					recordDemo(entry, `${outcomeDemo}：${settleEffect[verdict.reason] ?? "直接收尾"}`)
 					entry.task = undefined
 					await flushDemo(sessionID, entry)
 					return
@@ -642,7 +553,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 			}
 		},
 
-		// ── Decisions 1 + 2: route, tier, read-only plan phase ────────────────
+		// ── Decisions 1 + 2: route (access mode + tier) ───────────────────────
 		async "chat.message"(input, output) {
 			const sessionID = input.sessionID
 			const entry = runtime(sessionID)
@@ -659,17 +570,19 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 
 			const incoming = input.model ?? output.message.model
 			const currentVariant = input.variant ?? (output.message as { variant?: string }).variant
-			let state = createTaskState(text, previous?.tier ?? "normal", currentVariant)
+			const state = createTaskState(text, "default", previous?.tier ?? "normal", currentVariant)
 			let routeLogged = false
 
 			if (config !== undefined && jev !== undefined) {
 				const decision = await decideRoute(jev.decide, config, text, previous?.tier ?? "normal")
+				state.accessMode = decision.accessMode
+				state.responsePace = decision.responsePace
 				state.tier = decision.tier
 				logDecision(sessionID, {
 					decisionKind: "route",
 					taskId: state.taskId,
-					questions: ["plan_strategy", "tier"],
-					effective: `${decision.planStrategy}, ${decision.switchTier ? decision.tier : `${decision.tier} (kept current effort)`}`,
+					questions: ["access_mode", "response_pace", "tier"],
+					effective: `${decision.accessMode}, ${decision.switchTier ? decision.tier : `${decision.tier} (kept current effort)`}, ${decision.responsePace}`,
 					...(decision.errorReason !== undefined ? { error: decision.errorReason } : {}),
 					...(decision.latencyMs !== undefined ? { latencyMs: decision.latencyMs } : {}),
 					...(decision.usage !== undefined ? { usage: decision.usage } : {}),
@@ -678,22 +591,36 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 				for (const note of decision.degradations) warnOnce(sessionID, note, note)
 
 				if (decision.errorReason !== undefined) {
-					recordDemo(entry, `规划策略 → direct（JEV 不可用：${decision.errorReason}，降级）：直接执行`)
+					recordDemo(entry, `权限门 → default（JEV 不可用：${decision.errorReason}，降级）：可读可写（默认）`)
+					recordDemo(entry, `偏好门 → normal（JEV 不可用：${decision.errorReason}，降级）：正常节奏`)
 					recordDemo(entry, "模型档位 → 保持当前模型与思考强度（JEV 不可用，降级）")
 				} else {
-					const planDegraded = decision.degradations.some((note) => note.startsWith("plan_strategy"))
+					const accessDegraded = decision.degradations.some((note) => note.startsWith("access_mode"))
+					const paceDegraded = decision.degradations.some((note) => note.startsWith("response_pace"))
 					const tierDegraded = decision.degradations.some((note) => note.startsWith("tier"))
-					const planEffect =
-						decision.planStrategy === "direct"
-							? "直接执行"
-							: decision.planStrategy === "plan_only"
-								? "进入只读计划阶段（禁止修改）"
-								: "先只读规划，通过后自动进入执行"
+					const accessEffect =
+						decision.accessMode === "default"
+							? "可读可写（默认）"
+							: decision.accessMode === "read_only"
+								? "仅允许读取，禁止修改"
+								: "仅允许写入，禁止读取"
 					recordDemo(
 						entry,
-						`规划策略 → ${decision.planStrategy}${formatConfidence(decision.planConfidence)}${
-							planDegraded ? "，置信不足降级为 direct" : ""
-						}：${planEffect}`,
+						`权限门 → ${decision.accessMode}${formatConfidence(decision.accessConfidence)}${
+							accessDegraded ? "，置信不足降级为 default" : ""
+						}：${accessEffect}`,
+					)
+					const paceEffect =
+						decision.responsePace === "normal"
+							? "正常节奏"
+							: decision.responsePace === "urgent"
+								? "急切：优先给最快可用的简洁回答"
+								: "不着急：完整细致、充分验证"
+					recordDemo(
+						entry,
+						`偏好门 → ${decision.responsePace}${formatConfidence(decision.paceConfidence)}${
+							paceDegraded ? "，置信不足降级为 normal" : ""
+						}：${paceEffect}`,
 					)
 
 					if (decision.switchTier) {
@@ -735,10 +662,6 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 							}）`,
 						)
 					}
-
-					if (decision.planStrategy !== "direct") {
-						state = toPlanPhase(state, decision.planStrategy)
-					}
 				}
 			}
 
@@ -746,15 +669,16 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 				logDecision(sessionID, {
 					decisionKind: "route",
 					taskId: state.taskId,
-					questions: ["plan_strategy", "tier"],
-					effective: "direct, keep current reasoning effort (remote decisions unavailable)",
+					questions: ["access_mode", "response_pace", "tier"],
+					effective: "default, keep current reasoning effort (remote decisions unavailable)",
 				})
 			}
 
 			entry.task = state
 			entry.approvedActions = []
+			entry.gateActive = true
 
-			await applyPlanInstructions(state, output)
+			applyTaskInstructions(state, output)
 		},
 
 		// Apply the task's reasoning-effort variant to the actual model request.
@@ -782,21 +706,19 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 			const tool = permissionTool(input)
 			const command = permissionCommand(input)
 
-			if (state.phase === "planning" || state.phase === "plan_only") {
-				if (SHELL_TOOLS.has(tool)) {
-					if (command !== undefined && isSafeCommand(command)) return
-					output.status = "deny"
-					return
-				}
-				if (!planPhaseTools([tool]).includes(tool)) output.status = "deny"
-				return
-			}
 			if (SHELL_TOOLS.has(tool) && command !== undefined && isHardDenied(command)) {
 				output.status = "deny"
+				return
 			}
+			if (state.accessMode === "default" || !entry.gateActive) return
+			const gate = evaluateAccessGate(
+				{ toolName: tool, input: command !== undefined ? { command } : {} },
+				state.accessMode,
+			)
+			if (gate.decision === "block") output.status = "deny"
 		},
 
-		// ── Decision 3b: phase gate, hard denies, JEV adjudication ───────────
+		// ── Decision 3b: hard denies, permission gate, JEV adjudication ───────
 		async "tool.execute.before"(input, output) {
 			const entry = runtime(input.sessionID)
 			if (entry.off) return
@@ -805,38 +727,40 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 
 			const args = (output.args ?? {}) as Record<string, unknown>
 			const command = typeof args["command"] === "string" ? args["command"] : undefined
-			const planPhase = state.phase === "planning" || state.phase === "plan_only"
 
-			if (planPhase) {
-				const guidance =
-					state.phase === "plan_only"
-						? "Do not edit or write files in this plan-only phase. Deliver the requested plan or analysis as text."
-						: 'Do not edit or write files. Reply with your numbered plan as text starting with "Plan:" - edit/write tools unlock after the plan is accepted.'
-				if (SHELL_TOOLS.has(input.tool)) {
-					if (command !== undefined && isSafeCommand(command)) return
-					logDecision(input.sessionID, {
-						decisionKind: "permission",
-						taskId: state.taskId,
-						questions: ["action"],
-						effective: "block (phase_gate)",
-					})
-					recordDemo(entry, `工具权限 → ${input.tool}：block (phase_gate)，只读计划阶段拦截`)
-					throw new Error(
-						`JEV: plan phase is read-only; command is not on the read-only allowlist: ${(command ?? "").slice(0, 160)}. ${guidance}`,
-					)
-				}
-				if (!planPhaseTools([input.tool]).includes(input.tool)) {
-					logDecision(input.sessionID, {
-						decisionKind: "permission",
-						taskId: state.taskId,
-						questions: ["action"],
-						effective: "block (phase_gate)",
-					})
-					recordDemo(entry, `工具权限 → ${input.tool}：block (phase_gate)，只读计划阶段拦截`)
-					throw new Error(`JEV: plan phase is read-only; tool '${input.tool}' is disabled. ${guidance}`)
-				}
-				return
+			// Hard-deny patterns always run before the permission gate.
+			if (SHELL_TOOLS.has(input.tool) && command !== undefined && isHardDenied(command)) {
+				logDecision(input.sessionID, {
+					decisionKind: "permission",
+					taskId: state.taskId,
+					questions: ["action"],
+					effective: "block (hard_deny)",
+				})
+				recordDemo(entry, `工具权限 → ${input.tool}：block (hard_deny)，危险命令本地硬拒绝`)
+				throw new Error(
+					`JEV: command matches a hard-deny pattern and will not execute: ${command.slice(0, 200)}`,
+				)
 			}
+
+			const gate = entry.gateActive
+				? evaluateAccessGate({ toolName: input.tool, input: args }, state.accessMode)
+				: ({ decision: "pass" } as const)
+			if (gate.decision === "block") {
+				logDecision(input.sessionID, {
+					decisionKind: "permission",
+					taskId: state.taskId,
+					questions: ["action"],
+					effective: "block (permission_gate)",
+				})
+				const gateEffect = state.accessMode === "read_only" ? "只读权限门拦截" : "只写权限门拦截"
+				recordDemo(entry, `工具权限 → ${input.tool}：block (permission_gate)，${gateEffect}`)
+				const guidance =
+					state.accessMode === "read_only"
+						? "Do not edit or write files in this read-only task. Deliver the requested analysis, explanation or plan as text."
+						: "Do not read existing files in this write-only task. Create or write the requested output directly."
+				throw new Error(`${gate.reason ?? "JEV: blocked by the task permission gate"}. ${guidance}`)
+			}
+			if (gate.decision === "allow") return
 
 			if (LOCAL_ALLOW_TOOLS.has(input.tool)) return
 
@@ -845,7 +769,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 				{ toolName: input.tool, input: args },
 				{
 					taskId: state.taskId,
-					phase: state.phase,
+					accessMode: state.accessMode,
 					originalPrompt: state.originalPrompt,
 					approvedActions: entry.approvedActions,
 				},
@@ -887,6 +811,36 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 			}
 		},
 
+		// Keep UI-only demo notices out of the LLM context so the model cannot
+		// imitate them and print duplicate demo blocks in later replies. Also
+		// clear task instructions stored on earlier user messages: OpenCode
+		// includes every user message's `system` field in later requests, which
+		// would otherwise make an old read_only / write_only / pace instruction
+		// leak into new tasks.
+		async "experimental.chat.messages.transform"(_input, output) {
+			const messages = output.messages.filter((message) => {
+				if (message.info.role !== "user") return true
+				const text = message.parts
+					.filter((part): part is Extract<typeof part, { type: "text" }> => part.type === "text")
+					.map((part) => part.text)
+					.join("\n")
+					.trim()
+				return !DEMO_NOTICE_TEXT.test(text)
+			})
+			let lastUserIndex = -1
+			for (let index = 0; index < messages.length; index++) {
+				const message = messages[index]
+				if (message !== undefined && message.info.role === "user") lastUserIndex = index
+			}
+			for (let index = 0; index < messages.length; index++) {
+				const message = messages[index]
+				if (message !== undefined && message.info.role === "user" && index !== lastUserIndex) {
+					message.info.system = undefined
+				}
+			}
+			output.messages.splice(0, output.messages.length, ...messages)
+		},
+
 		// ── Decision 4: settle boundary ───────────────────────────────────────
 		async event({ event }) {
 			if (event.type !== "session.idle") return
@@ -906,6 +860,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 				entry.task = undefined
 				entry.approvedActions = []
 				entry.demoEvents = []
+				entry.gateActive = false
 				status = "[jev] JEV: disabled for this session. Run /jev on to re-enable."
 			} else if (argument === "on") {
 				entry.off = false
@@ -921,7 +876,7 @@ const OpenCodeSentinel: Plugin = async ({ client, directory }: PluginInput) => {
 				status = await sessionStats(input.sessionID, entry)
 			} else if (entry.task !== undefined) {
 				const maxCorrections = config?.maxCorrections ?? MAX_CORRECTIONS_HARD_CAP
-				status = `[jev] JEV: task ${entry.task.taskId} | phase ${entry.task.phase} | tier ${entry.task.tier} | corrections ${entry.task.correctionsUsed}/${maxCorrections}${entry.off ? " | sentinel off" : ""}${entry.demo ? " | demo on" : ""}${config === undefined ? " | remote decisions unavailable" : ""}`
+				status = `[jev] JEV: task ${entry.task.taskId} | access ${entry.task.accessMode} | pace ${entry.task.responsePace} | tier ${entry.task.tier} | corrections ${entry.task.correctionsUsed}/${maxCorrections}${entry.off ? " | sentinel off" : ""}${entry.demo ? " | demo on" : ""}${config === undefined ? " | remote decisions unavailable" : ""}`
 			} else if (config === undefined) {
 				status = `[jev] JEV: remote decisions unavailable (${configResult.unavailableReason}).`
 			} else {

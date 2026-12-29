@@ -18,8 +18,9 @@
  *
  * Control file format (all fields optional):
  * {
- *   "route":      { "plan": "direct|plan_only|plan_then_execute", "tier": "small|normal|strong",
- *                   "confidence": 0.95 },
+ *   "route":      { "access_mode": "default|read_only|write_only",
+ *                   "response_pace": "normal|urgent|unhurried",
+ *                   "tier": "small|normal|strong", "confidence": 0.95 },
  *   "permission": { "choice": "allow|ask|deny", "confidence": 0.9 },
  *   "outcome":    { "action": "finish|retry|replan", "issue": "none|incomplete|...",
  *                   "quality": 4, "confidence": 0.9 }
@@ -29,7 +30,7 @@
  * }
  *
  * The plugin identifies a request kind by its question keys:
- *   plan_strategy+tier → route · action alone → permission · action+issue+quality → outcome.
+ *   access_mode+response_pace+tier → route · action alone → permission · action+issue+quality → outcome.
  * Probabilities are derived from each question's own criteria so answers
  * always satisfy the plugin validator (keys exact, sum 1).
  */
@@ -47,7 +48,7 @@ const CONTROL_PATH = argOf("control", "/tmp/jev-control.json")
 const REQUESTS_PATH = argOf("requests", "/tmp/jev-requests.jsonl")
 
 const DEFAULTS = {
-	route: { plan: "direct", tier: "small", confidence: 0.95 },
+	route: { access_mode: "default", response_pace: "normal", tier: "small", confidence: 0.95 },
 	permission: { choice: "allow", confidence: 0.95 },
 	outcome: { action: "finish", issue: "none", quality: 4, confidence: 0.95 },
 	error: null,
@@ -98,7 +99,7 @@ function scoreAnswer(question, score, confidence) {
 
 function requestKind(questions) {
 	const keys = Object.keys(questions)
-	if (keys.includes("plan_strategy") && keys.includes("tier")) return "route"
+	if (keys.includes("access_mode") && keys.includes("tier")) return "route"
 	if (keys.includes("action") && keys.includes("issue") && keys.includes("quality")) return "outcome"
 	if (keys.includes("action")) return "permission"
 	return "unknown"
@@ -108,7 +109,8 @@ function answersFor(questions, control) {
 	const answers = {}
 	if (requestKind(questions) === "route") {
 		const r = control.route
-		answers.plan_strategy = choiceAnswer(questions.plan_strategy, r.plan, r.confidence)
+		answers.access_mode = choiceAnswer(questions.access_mode, r.access_mode, r.confidence)
+		answers.response_pace = choiceAnswer(questions.response_pace, r.response_pace, r.confidence)
 		answers.tier = choiceAnswer(questions.tier, r.tier, r.confidence)
 	} else if (requestKind(questions) === "outcome") {
 		const o = outcomeAnswer(control.outcome)

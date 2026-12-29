@@ -13,6 +13,7 @@ const CONFIG: JevConfig = {
 	timeoutMs: 3000,
 	variants: { small: "low", normal: "high", strong: "max" },
 	routeConfidence: 0.8,
+	paceConfidence: 0.8,
 	permissionConfidence: 0.9,
 	outcomeConfidence: 0.8,
 	maxCorrections: 2,
@@ -36,7 +37,7 @@ function taskContext(overrides: Partial<OutcomeTaskContext> = {}): OutcomeTaskCo
 	return {
 		taskId: "t-42",
 		originalPrompt: "make the tests pass",
-		phase: "executing",
+		accessMode: "default",
 		correctionsUsed: 0,
 		contextMessages: MESSAGES,
 		approvedActions: [],
@@ -86,18 +87,18 @@ describe("judgeOutcome", () => {
 		expect(verdict).toEqual({ kind: "settle", reason: "finish" })
 	})
 
-	it("returns a distinct low-confidence reason and rejects a planning transition", async () => {
+	it("returns a distinct low-confidence reason and settles without correction", async () => {
 		const d = deps({ decide: vi.fn(async () => outcomeResponse("retry", 0.5)) })
-		const verdict = await judgeOutcome(taskContext({ phase: "planning" }), d)
+		const verdict = await judgeOutcome(taskContext(), d)
 		expect(verdict).toEqual({ kind: "settle", reason: "low_confidence" })
 		expect(d.onLog).toHaveBeenCalledWith(
-			expect.objectContaining({ effective: expect.stringContaining("rejecting plan transition") }),
+			expect.objectContaining({ effective: expect.stringContaining("settling without correction") }),
 		)
 	})
 
-	it("rejects a planning transition on a LOW-CONFIDENCE finish (design §5: explicit AND high-confidence)", async () => {
+	it("settles without correction on a LOW-CONFIDENCE finish (design §5: explicit AND high-confidence)", async () => {
 		const d = deps({ decide: vi.fn(async () => outcomeResponse("finish", 0.5)) })
-		const verdict = await judgeOutcome(taskContext({ phase: "planning" }), d)
+		const verdict = await judgeOutcome(taskContext(), d)
 		expect(verdict).toEqual({ kind: "settle", reason: "low_confidence" })
 	})
 
@@ -125,6 +126,7 @@ describe("judgeOutcome", () => {
 		expect(Object.keys(request.questions)).toEqual(["action", "issue", "quality"])
 		const state = JSON.stringify(request.state)
 		expect(state).toContain("make the tests pass")
+		expect(state).toContain("access_mode")
 		expect(state).toContain("failed")
 	})
 
@@ -221,7 +223,7 @@ describe("judgeOutcome", () => {
 		await judgeOutcome(taskContext(), d)
 		const entry = onLog.mock.calls[0]![0] as Omit<DecisionLogEntry, "timestamp">
 		expect(entry.decisionKind).toBe("outcome")
-		expect(entry.correctionPhase).toBe("executing")
+		expect(entry).not.toHaveProperty("correctionPhase")
 		expect(entry.answers).toMatchObject({
 			action: { value: "finish" },
 			quality: { value: 2 },

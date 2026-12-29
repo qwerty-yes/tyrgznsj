@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import { createJevClient, JevError, validateJevResponse } from "../src/client.ts"
-import { permissionQuestion, planStrategyQuestion, outcomeQualityQuestion } from "../src/questions.ts"
+import { accessModeQuestion, permissionQuestion, outcomeQualityQuestion } from "../src/questions.ts"
 
 function jsonResponse(status: number, body: unknown): Response {
 	return new Response(JSON.stringify(body), {
@@ -19,14 +19,14 @@ const CLIENT_OPTIONS = {
 describe("validateJevResponse", () => {
 	it("accepts a valid choice answer", () => {
 		const validated = validateJevResponse(
-			{ strategy: planStrategyQuestion },
+			{ strategy: accessModeQuestion },
 			{
 				answers: {
 					strategy: {
 						type: "choice",
-						choice: "direct",
+						choice: "default",
 						confidence: 0.9,
-						probabilities: { direct: 0.9, plan_only: 0.05, plan_then_execute: 0.05 },
+						probabilities: { default: 0.9, read_only: 0.05, write_only: 0.05 },
 					},
 				},
 				model: "typesafe/jev-1.13",
@@ -40,7 +40,7 @@ describe("validateJevResponse", () => {
 	it("rejects a choice outside the criteria", () => {
 		expect(() =>
 			validateJevResponse(
-				{ strategy: planStrategyQuestion },
+				{ strategy: accessModeQuestion },
 				{
 					answers: {
 						strategy: {
@@ -58,17 +58,17 @@ describe("validateJevResponse", () => {
 	it("rejects probabilities with missing or extra keys", () => {
 		const base = {
 			type: "choice",
-			choice: "direct",
+			choice: "default",
 			confidence: 0.9,
 		}
 		expect(() =>
 			validateJevResponse(
-				{ strategy: planStrategyQuestion },
+				{ strategy: accessModeQuestion },
 				{
 					answers: {
 						strategy: {
 							...base,
-							probabilities: { direct: 0.6, plan_only: 0.4 },
+							probabilities: { default: 0.6, read_only: 0.4 },
 						},
 					},
 				},
@@ -77,15 +77,15 @@ describe("validateJevResponse", () => {
 
 		expect(() =>
 			validateJevResponse(
-				{ strategy: planStrategyQuestion },
+				{ strategy: accessModeQuestion },
 				{
 					answers: {
 						strategy: {
 							...base,
 							probabilities: {
-								direct: 0.5,
-								plan_only: 0.25,
-								plan_then_execute: 0.25,
+								default: 0.5,
+								read_only: 0.25,
+								write_only: 0.25,
 								extra: 0,
 							},
 						},
@@ -98,14 +98,14 @@ describe("validateJevResponse", () => {
 	it("rejects probabilities that do not sum to 1 within tolerance", () => {
 		expect(() =>
 			validateJevResponse(
-				{ strategy: planStrategyQuestion },
+				{ strategy: accessModeQuestion },
 				{
 					answers: {
 						strategy: {
 							type: "choice",
-							choice: "direct",
+							choice: "default",
 							confidence: 0.9,
-							probabilities: { direct: 0.5, plan_only: 0.25, plan_then_execute: 0.1 },
+							probabilities: { default: 0.5, read_only: 0.25, write_only: 0.1 },
 						},
 					},
 				},
@@ -116,14 +116,14 @@ describe("validateJevResponse", () => {
 	it("accepts a probability sum within the 0.02 tolerance", () => {
 		expect(() =>
 			validateJevResponse(
-				{ strategy: planStrategyQuestion },
+				{ strategy: accessModeQuestion },
 				{
 					answers: {
 						strategy: {
 							type: "choice",
-							choice: "direct",
+							choice: "default",
 							confidence: 0.9,
-							probabilities: { direct: 0.5, plan_only: 0.3, plan_then_execute: 0.2 },
+							probabilities: { default: 0.5, read_only: 0.3, write_only: 0.2 },
 						},
 					},
 				},
@@ -175,7 +175,7 @@ describe("validateJevResponse", () => {
 
 	it("rejects a missing answer or a type mismatch", () => {
 		expect(() =>
-			validateJevResponse({ strategy: planStrategyQuestion }, { answers: { other: { type: "choice", choice: "direct", confidence: 1, probabilities: { direct: 1 } } } }),
+			validateJevResponse({ strategy: accessModeQuestion }, { answers: { other: { type: "choice", choice: "default", confidence: 1, probabilities: { default: 1 } } } }),
 		).toThrowError(new JevError("invalid_answer"))
 
 		expect(() =>
@@ -223,7 +223,7 @@ describe("validateJevResponse", () => {
 describe("createJevClient transport", () => {
 	const REQUEST = {
 		state: { task_prompt: "hello" },
-		questions: { strategy: planStrategyQuestion },
+		questions: { strategy: accessModeQuestion },
 	}
 
 	it("sends the documented payload and returns latency", async () => {
@@ -232,9 +232,9 @@ describe("createJevClient transport", () => {
 				answers: {
 					strategy: {
 						type: "choice",
-						choice: "direct",
+						choice: "default",
 						confidence: 0.99,
-						probabilities: { direct: 0.99, plan_only: 0.005, plan_then_execute: 0.005 },
+						probabilities: { default: 0.99, read_only: 0.005, write_only: 0.005 },
 					},
 				},
 				model: "typesafe/jev-1.13",
@@ -267,9 +267,9 @@ describe("createJevClient transport", () => {
 					answers: {
 						strategy: {
 							type: "choice",
-							choice: "direct",
+							choice: "default",
 							confidence: 1,
-							probabilities: { direct: 1, plan_only: 0, plan_then_execute: 0 },
+							probabilities: { default: 1, read_only: 0, write_only: 0 },
 						},
 					},
 				}),
