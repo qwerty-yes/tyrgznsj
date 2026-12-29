@@ -232,7 +232,7 @@ npm run typecheck
 npm test
 ```
 
-Tests cover pure decision modules plus V1 plugin wiring with a mocked OpenCode client. [scripts/mock-jev.mjs](scripts/mock-jev.mjs) provides a deterministic local Decisions API for manual testing; prompts live in [docs/decision-test-prompts.md](docs/decision-test-prompts.md) and design notes in [docs/design.md](docs/design.md).
+Tests cover pure decision modules plus V1 plugin wiring with a mocked OpenCode client. [scripts/mock-jev.mjs](scripts/mock-jev.mjs) provides a deterministic local Decisions API for manual testing, and design notes live in [docs/design.md](docs/design.md).
 
 ## License
 

@@ -232,7 +232,7 @@ npm run typecheck
 npm test
 ```
 
-测试覆盖纯决策模块以及用模拟 OpenCode client 验证 V1 插件接线。[scripts/mock-jev.mjs](scripts/mock-jev.mjs) 提供确定性的本地 Decisions API，便于手工验证；验证提示词见 [docs/decision-test-prompts.md](docs/decision-test-prompts.md)，设计说明见 [docs/design.md](docs/design.md)。
+测试覆盖纯决策模块以及用模拟 OpenCode client 验证 V1 插件接线。[scripts/mock-jev.mjs](scripts/mock-jev.mjs) 提供确定性的本地 Decisions API，便于手工验证，设计说明见 [docs/design.md](docs/design.md)。
 
 ## License
 
