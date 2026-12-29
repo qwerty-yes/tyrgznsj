@@ -154,14 +154,13 @@ npm install
 
 **3. 配置模型与 JEV 接口凭据**：
 
-- **OpenCode 对话模型**：需使用 **DeepSeek** 模型（插件按 DeepSeek 的思考强度 `low` / `high` / `max` 映射档位），启动后在 OpenCode 中用 `/models` 选择 DeepSeek 模型。
+- **OpenCode 对话模型**：需使用 **DeepSeek** 模型（插件按 DeepSeek 的思考强度 `low` / `high` / `max` 映射档位）；OpenCode 自身的模型与凭据由你自行配置，本插件不涉及。
 - **决策模型**：使用**阿里百炼 System One** 接口。
 - 配置方式只有一种：在启动 `opencode` 的同一个终端会话里**临时**设置环境变量（关闭终端即失效，不写入任何配置文件）。
 
 macOS / Linux：
 
 ```bash
-export DEEPSEEK_API_KEY="your-deepseek-api-key"
 export OPENCODE_JEV_API_KEY="your-api-key"
 export OPENCODE_JEV_URL="https://<workspace-id>.<region>.maas.aliyuncs.com/compatible-mode/v1/systemone"
 export OPENCODE_JEV_MODEL="decision-model"
@@ -170,7 +169,6 @@ export OPENCODE_JEV_MODEL="decision-model"
 Windows PowerShell：
 
 ```powershell
-$env:DEEPSEEK_API_KEY = "your-deepseek-api-key"
 $env:OPENCODE_JEV_API_KEY = "your-api-key"
 $env:OPENCODE_JEV_URL = "https://<workspace-id>.<region>.maas.aliyuncs.com/compatible-mode/v1/systemone"
 $env:OPENCODE_JEV_MODEL = "decision-model"

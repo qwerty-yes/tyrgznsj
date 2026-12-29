@@ -154,14 +154,13 @@ Use `plugin` (singular); `plugins` is the V2 key and is ignored by OpenCode 1.19
 
 **3. Configure the models and JEV credential**:
 
-- **OpenCode chat model**: must be a **DeepSeek** model (the plugin maps tiers to DeepSeek's reasoning effort variants `low` / `high` / `max`); pick a DeepSeek model in OpenCode with `/models` after startup.
+- **OpenCode chat model**: must be a **DeepSeek** model (the plugin maps tiers to DeepSeek's reasoning effort variants `low` / `high` / `max`); OpenCode's own model and credentials are configured by you — this plugin does not handle them.
 - **Decision model**: uses the **Aliyun Bailian System One** endpoint.
 - There is only one configuration method: set environment variables **temporarily** in the same terminal session that launches `opencode` (they expire when the terminal closes and are not written to any config file).
 
 macOS / Linux:
 
 ```bash
-export DEEPSEEK_API_KEY="your-deepseek-api-key"
 export OPENCODE_JEV_API_KEY="your-api-key"
 export OPENCODE_JEV_URL="https://<workspace-id>.<region>.maas.aliyuncs.com/compatible-mode/v1/systemone"
 export OPENCODE_JEV_MODEL="decision-model"
@@ -170,7 +169,6 @@ export OPENCODE_JEV_MODEL="decision-model"
 Windows PowerShell:
 
 ```powershell
-$env:DEEPSEEK_API_KEY = "your-deepseek-api-key"
 $env:OPENCODE_JEV_API_KEY = "your-api-key"
 $env:OPENCODE_JEV_URL = "https://<workspace-id>.<region>.maas.aliyuncs.com/compatible-mode/v1/systemone"
 $env:OPENCODE_JEV_MODEL = "decision-model"
